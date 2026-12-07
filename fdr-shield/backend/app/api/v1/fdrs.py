@@ -36,12 +36,16 @@ async def extract_preview(request: Request, file: UploadFile = File(...), user=D
     from app.services.ocr_service import extract_fdr_fields
     try:
         extracted = await extract_fdr_fields(data, file.content_type, raise_errors=True)
-    except Exception as exc:
-        logger.exception('FDR OCR preview failed')
-        raise HTTPException(
-            502,
-            'OCR provider failed. Check the backend log; you can enter the fields manually.',
-        ) from exc
+        extraction_status = 'available'
+        extraction_message = 'Review every extracted value against the scan before submission.'
+    except Exception:
+        # Preview is an assistive step. A provider/configuration/PDF conversion
+        # failure must not prevent a user from entering the fields themselves.
+        logger.exception('FDR OCR preview failed; allowing manual field entry')
+        from app.schemas.verification import OcrResult
+        extracted = OcrResult(confidence=0, document_format='not_checked')
+        extraction_status = 'manual_entry_required'
+        extraction_message = 'Automatic extraction is unavailable. Enter and verify every field manually; the scan can still be submitted.'
     fields = {
         'fdr_number': extracted.fdr_number,
         'bank_name': extracted.bank_name,
@@ -58,7 +62,8 @@ async def extract_preview(request: Request, file: UploadFile = File(...), user=D
     return {'fields': fields, 'confidence': confidence,
             'format_check': {'status': extracted.document_format, 'reason': extracted.format_reason},
             'low_confidence_threshold': 0.7,
-            'message': 'Missing values are not inferred; verify every field against the scan.'}
+            'extraction_status': extraction_status,
+            'message': extraction_message}
 
 
 @router.post("")

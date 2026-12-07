@@ -289,7 +289,7 @@ def test_http_error_returns_empty_result(monkeypatch):
     assert isinstance(result,OcrResult) and result.confidence==0 and result.fdr_number is None
 
 
-def test_extract_preview_reports_provider_failures(monkeypatch):
+def test_extract_preview_returns_manual_entry_when_provider_fails(monkeypatch):
     from app.api.v1.fdrs import extract_preview
 
     async def allow_rate_limit(*args, **kwargs):
@@ -321,11 +321,12 @@ def test_extract_preview_reports_provider_failures(monkeypatch):
         async def read(self):
             return b'\xff\xd8\xfftest'
 
-    with pytest.raises(HTTPException) as exc_info:
-        asyncio.run(extract_preview(request, FakeUpload(), SimpleNamespace(id=1)))
+    result = asyncio.run(extract_preview(request, FakeUpload(), SimpleNamespace(id=1)))
 
-    assert exc_info.value.status_code == 502
-    assert 'Check the backend log' in exc_info.value.detail
+    assert result['extraction_status'] == 'manual_entry_required'
+    assert result['fields']['fdr_number'] is None
+    assert result['confidence']['fdr_number'] == 0
+    assert 'scan can still be submitted' in result['message']
 
 
 def test_corrupt_pdf_degrades_to_unextracted_result(monkeypatch):
