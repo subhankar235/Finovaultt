@@ -29,7 +29,9 @@ export default function FdrUploadForm({ onSubmit, busy = false, error }) {
       setConfidence(data.confidence);
       setExtractionStatus(data.extraction_status || 'available');
       setFormatCheck(data.format_check || { status: 'not_checked', reason: 'Format screening was not performed by this OCR engine.' });
-      if (!Object.values(data.fields || {}).some(value => value !== null && value !== '')) {
+      if (data.extraction_status === 'manual_entry_required') {
+        setExtractNotice(data.message || 'Automatic extraction is unavailable. Enter and verify every field manually; the scan can still be submitted.');
+      } else if (!Object.values(data.fields || {}).some(value => value !== null && value !== '')) {
         setExtractNotice('OCR returned no readable fields. Check the scan is clear, or enter the details manually.');
       }
       setProvenance(Object.fromEntries(fields.map(([name]) => [name, data.fields[name] ? 'EXTRACTED' : 'DECLARED'])));
@@ -70,13 +72,15 @@ export default function FdrUploadForm({ onSubmit, busy = false, error }) {
           setConfidence({}); setConfirmed({}); setExtractError(''); setExtractNotice(''); setFormatCheck(null); setExtractionStatus('');
         }}
         className="mt-1 block w-full rounded-lg border p-3" /></label>
+      <p className="mt-2 text-xs text-slate-600">
+        OCR sends scan pages to the configured OCR provider for text extraction. Do not upload sensitive documents unless your organization permits that provider.
+      </p>
       <button type="button" disabled={!file || extracting || busy} onClick={extract}
         className="mt-2 rounded-lg border border-indigo-800 px-4 py-2 text-sm font-semibold text-indigo-900 disabled:opacity-50">
         {extracting ? 'Extracting…' : 'Extract and prefill fields'}
       </button>
       {extractError && <p role="status" className="mt-2 text-sm text-amber-800">{extractError}</p>}
       {extractNotice && <p role="status" className="mt-2 text-sm text-amber-800">{extractNotice}</p>}
-      {extractionStatus === 'manual_entry_required' && <p role="status" className="mt-2 text-sm text-amber-800">OCR is unavailable. Enter and verify every field manually; your scan can still be submitted.</p>}
       {formatCheck && <p role="status" className="mt-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
         <strong>Generic FDR format screen: {formatStatus}.</strong>{' '}
         {formatCheck.reason || 'This is an advisory document-format check only, not bank verification or proof of authenticity.'}

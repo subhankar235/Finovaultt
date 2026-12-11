@@ -1,0 +1,23 @@
+import { client } from './client';
+
+export const listWorkflows = (params) => client.get('/workflows', { params }).then((r) => r.data);
+export const getWorkflowControlRoom = (params) => client.get('/workflows/control-room', { params }).then((r) => r.data);
+export const getWorkflowSummary = () => client.get('/workflows/control-room/summary').then((r) => r.data);
+export const getWorkflowRecommendations = (params) => client.get('/workflows/recommendations', { params }).then((r) => r.data);
+export const listExceptions = (params) => client.get('/workflows/exceptions', { params }).then((r) => r.data);
+export const claimException = (id, body = {}) => client.post(`/workflows/exceptions/${id}/claim`, body).then((r) => r.data);
+export const decideException = (id, body) => client.post(`/workflows/exceptions/${id}/decision`, body).then((r) => r.data);
+export const createApproval = (body) => client.post('/workflows/approvals', body).then((r) => r.data);
+export const getWorkflow = (id) => client.get(`/workflows/${id}`).then((r) => r.data);
+export const listWorkflowExecutions = (id, params) => client.get(`/workflows/${id}/executions`, { params }).then((r) => r.data);
+export const getWorkflowExecution = (id) => client.get(`/workflows/executions/${id}`).then((r) => r.data);
+export const compareWorkflow = (id) => client.get(`/workflows/${id}/compare`).then((r) => r.data);
+export const pauseWorkflow = (id, body = {}) => client.post(`/workflows/${id}/pause`, body).then((r) => r.data);
+export const resumeWorkflow = (id, body = {}) => client.post(`/workflows/${id}/resume`, body).then((r) => r.data);
+export const createWorkflowVersion = (id, body) => client.post(`/workflows/${id}/new-version`, body).then((r) => r.data);
+export const retryWorkflowExecution = (id, body = {}) => client.post(`/workflows/executions/${id}/retry`, body).then((r) => r.data);
+export const replayWorkflow = (id, body) => client.post(`/workflows/${id}/replay`, body).then((r) => r.data);
+export const retryWorkflow = (id, body = {}) => client.post(`/workflows/${id}/retry`, body).then((r) => r.data);
+export const listWorkflowEvents = (id, params) => client.get(`/workflows/${id}/events`, { params }).then((r) => r.data);
+export const workflowStreamUrl = (id) => `${client.defaults.baseURL}/workflows/${id}/stream`;
+export const exceptionStreamUrl = () => `${client.defaults.baseURL}/workflows/exceptions/stream`;

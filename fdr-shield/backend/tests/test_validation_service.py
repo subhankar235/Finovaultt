@@ -39,6 +39,9 @@ def test_validation_flags_required_amount_date_and_duplicate_rules():
             rules={item.rule_id for item in result.discrepancies}
             assert not result.passed
             assert {'amount_positive','date_order','not_expired_on_submission','duplicate_instrument_reference'} <= rules
+            duplicate_finding=next(item for item in result.discrepancies
+                if item.rule_id=='duplicate_instrument_reference')
+            assert duplicate_finding.extracted_value is None
             assert 'holder' in result.required_fields_missing
             assert 'bank_adapter_unavailable' in rules
             invalid.declared_data={**invalid.declared_data,'bank_name':'State Bank of India'}

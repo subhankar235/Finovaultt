@@ -90,4 +90,5 @@ def test_supported_bank_no_match_is_distinguished_from_unsupported(monkeypatch):
     monkeypatch.setattr(bank_service.httpx,'AsyncClient',Client)
     result=asyncio.run(bank_service.verify_with_bank('SBI','SBI-123','Customer'))
     assert result.verification_status=='no_match'
-    assert 'demo bank gateway' in result.verification_message
+    assert 'local demo bank fixtures' in result.verification_message
+    assert 'does not indicate whether the real bank has the FDR' in result.verification_message

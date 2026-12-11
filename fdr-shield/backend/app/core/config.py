@@ -39,6 +39,10 @@ class Settings(BaseSettings):
     ollama_model: str = ''
     ollama_api_key: str = ''
     ollama_timeout: float = 120
+    ocr_space_api_key: str = ''
+    ocr_space_engine: int = 3
+    ocr_space_language: str = 'eng'
+    ocr_space_timeout_seconds: float = 60
     ocr_format_check: bool = True
     ocr_reference_dir: str = 'reference_formats'
     storage_backend: str = 'minio'

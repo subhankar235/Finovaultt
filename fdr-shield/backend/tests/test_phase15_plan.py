@@ -227,7 +227,7 @@ def test_correction_upload_resumes_with_new_document_version_and_keeps_old_resul
         monkeypatch.setattr(storage_client,'put',lambda *args:None)
         class FakeFile:
             filename='corrected.pdf';content_type='application/pdf'
-            async def read(self): return b'%PDF-1.7 corrected content'
+            async def read(self, size=-1): return b'%PDF-1.7 corrected content'
         async with factory() as session:
             inst=Institution(aicte_id='P15-CORRECTION',name='Correction College',state='Delhi',head_name='P',
                 contact_email='correction@example.test',contact_phone='9000000012',status='active')
@@ -273,7 +273,7 @@ def test_first_scan_attached_to_existing_fdr_queues_verification_reprocessing(mo
         monkeypatch.setattr(storage_client,'put',lambda *args:None)
         class FakeFile:
             filename='receipt.pdf';content_type='application/pdf'
-            async def read(self): return b'%PDF-1.7 receipt content'
+            async def read(self, size=-1): return b'%PDF-1.7 receipt content'
         async with factory() as session:
             inst=Institution(aicte_id='P15-MISSING-SCAN',name='Missing Scan College',state='Delhi',head_name='P',
                 contact_email='missing-scan@example.test',contact_phone='9000000013',status='active')

@@ -13,7 +13,8 @@ from app.core.exceptions import InvalidStateTransition
 from app.core.enums import AuthorizationState, ExecutionState, FDRStatus, LifecycleState, VerificationLevel, Role, TrustBadge
 from app.models import FDR, Institution, User
 from app.models.document import Document
-from app.models.workflow import ApprovalRecord, OutboxEvent, WorkflowCheckpoint, WorkflowEvent, WorkflowInstance, WorkflowNodeExecution
+from app.models.workflow import (ApprovalRecord, CorrectionRequest, ExceptionItem, OutboxEvent,
+    WorkflowCheckpoint, WorkflowEvent, WorkflowInstance, WorkflowNodeExecution)
 from app.schemas.fdr import FDRCreate
 from app.services.fdr_service import create_fdr, transition
 from app.services.refund_service import create_refund, decide
@@ -139,6 +140,13 @@ def test_background_workflow_executes_persisted_nodes_and_waits_for_official(mon
             official = User(email='worker-official@example.test', full_name='Official', password_hash='unused',
                 role=Role.AICTE_OFFICIAL.value, institution_id=None, status='active', is_active=True)
             session.add_all([user,official]); await session.flush()
+            # A duplicate registry reference is an official-review finding. It
+            # cannot be remedied by repeatedly uploading the same document.
+            duplicate=FDR(institution_id=institution.id,fdr_number='WFDR-003',bank_name='SBI',branch='Main',
+                amount=100000,issue_date=date.today()-timedelta(days=100),
+                maturity_date=date.today()+timedelta(days=100),status='submitted',
+                trust_badge='self_declared',declared_data={})
+            session.add(duplicate); await session.flush()
             data={'fdr_number':'WFDR-003','bank_name':'SBI','amount':100000.0,'issue_date':(date.today()-timedelta(days=100)).isoformat(),
                 'maturity_date':(date.today()+timedelta(days=100)).isoformat(),'holder':'Worker College'}
             fdr=FDR(institution_id=institution.id,fdr_number='WFDR-003',bank_name='SBI',branch='Main',amount=100000,
@@ -172,6 +180,12 @@ def test_background_workflow_executes_persisted_nodes_and_waits_for_official(mon
             assert all(node.status=='succeeded' for node in nodes)
             assert await session.scalar(select(func.count(WorkflowCheckpoint.id)).where(
                 WorkflowCheckpoint.workflow_instance_id==workflow.id)) == 3
+            assert await session.scalar(select(func.count(CorrectionRequest.id)).where(
+                CorrectionRequest.workflow_instance_id==workflow.id)) == 0
+            official_review=await session.scalar(select(ExceptionItem).where(
+                ExceptionItem.workflow_instance_id==workflow.id,
+                ExceptionItem.reason_code=='OFFICIAL_REVIEW_REQUIRED'))
+            assert official_review is not None
             before=len(nodes)
         # At-least-once duplicate task delivery while waiting is a no-op.
         await tasks_workflow._process_workflow(workflow.id)

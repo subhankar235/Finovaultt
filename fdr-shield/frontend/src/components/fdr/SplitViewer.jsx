@@ -6,7 +6,11 @@ const labels = { fdr_number:'FDR number', bank_name:'Bank', holder:'Holder', amo
 export default function SplitViewer({ fileUrl, fdr, report }) {
   const declared = fdr?.declared_data || {}, ocr = report?.ocr || {}, bank = report?.bank || {};
   const processing = report?.processing || {};
-  const mismatches = new Set((report?.discrepancies || []).map((item) => item.field));
+  const findings = report?.discrepancies || [];
+  // Registry duplicate alerts are not OCR/declaration mismatches.
+  const mismatches = new Set(findings
+    .filter((item) => item.rule_id !== 'duplicate_instrument_reference')
+    .map((item) => item.field));
   const val = (field, value, missing = '—') => {
     if (value == null || value === '') return missing;
     if (field === 'amount') return formatINR(value);
@@ -16,7 +20,7 @@ export default function SplitViewer({ fileUrl, fdr, report }) {
   const extractionMissing = ocr.confidence > 0 ? 'Not extracted' : 'OCR unavailable';
   const bankMissing = {
     unsupported_bank: 'Not checked (not in demo gateway)',
-    no_match: 'No demo match',
+    no_match: 'No record in local demo fixtures',
     gateway_unavailable: 'Gateway unavailable',
     matched: 'Not returned',
   }[bank.verification_status] || (ocr.confidence > 0 ? 'Not checked' : 'Not run: OCR unavailable');
@@ -67,8 +71,11 @@ export default function SplitViewer({ fileUrl, fdr, report }) {
           : extractionMessage)}
         {' '}This checks document appearance only; it is not bank verification or proof of authenticity.
       </p>
+      {ocr.confidence > 0 && <p className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-950">
+        <strong>OCR text extraction completed.</strong> The “Document extraction” column shows fields parsed from the scan (confidence {Math.round(ocr.confidence * 100)}%). A field marked “Not extracted” was not confidently read; it is left blank rather than guessed. The full OCR text is not displayed here.
+      </p>}
       <div className="overflow-x-auto"><table className="w-full min-w-[540px] text-left text-sm">
-        <thead className="sticky top-0 bg-slate-50 text-xs text-slate-500"><tr>{['Field','Institution-declared','Document extraction','Demo bank gateway'].map(x=><th key={x} className="px-3 py-3">{x}</th>)}</tr></thead>
+        <thead className="sticky top-0 bg-slate-50 text-xs text-slate-500"><tr>{['Field','Institution-declared','Document extraction','Demo gateway (fixtures only)'].map(x=><th key={x} className="px-3 py-3">{x}</th>)}</tr></thead>
         <tbody className="divide-y">{rows.map(([field,d,o,b])=>{const mismatch=mismatches.has(field);return <tr key={field} className={mismatch?'bg-red-50 text-red-900':''}><th scope="row" className="px-3 py-3 font-medium">{labels[field]}{mismatch&&<AlertTriangle aria-label="Mismatch" size={14} className="ml-1 inline text-red-700"/>}</th><td className="px-3 py-3 tabular-nums">{val(field,d)}</td><td className="px-3 py-3 tabular-nums">{val(field,o,extractionMissing)}</td><td className="px-3 py-3 tabular-nums">{bank.found?val(field,b,'Not returned'):bankMissing}</td></tr>})}</tbody>
       </table></div>
       <p className="mt-3 flex items-center gap-2 text-xs text-slate-600">{bank.found&&<CheckCircle2 size={14} className="text-amber-700"/>}{bankMessage}</p>

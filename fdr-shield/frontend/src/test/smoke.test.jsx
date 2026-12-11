@@ -449,6 +449,33 @@ describe('NidhiTrack UI smoke tests', () => {
     await waitFor(() => expect(screen.queryByLabelText('Replace scan and retry extraction')).not.toBeInTheDocument());
   });
 
+  it('does not ask an institution to re-upload after successful OCR.space extraction without format assessment', async () => {
+    client.get.mockImplementation((url) => {
+      if (url === '/fdrs/15') return Promise.resolve({ data: {
+        id: 15, fdr_number: 'FDR-15', bank_name: 'SBI', amount: 500000,
+        issue_date: '2024-01-15', maturity_date: '2026-01-15', status: 'submitted',
+        lifecycle_state: 'submitted', execution_state: 'completed',
+        declared_data: {}, is_synthetic: false,
+      } });
+      if (url === '/verification/15/report') return Promise.resolve({ data: {
+        ocr: { confidence: 0.75, document_format: 'not_checked' }, bank: {}, discrepancies: [],
+      } });
+      if (url === '/institution/ml/recommendations') return Promise.resolve({ data: { recommendations: [] } });
+      if (url === '/workflows') return Promise.resolve({ data: [] });
+      if (url === '/fdrs/15/presigned-url') return Promise.resolve({ data: { url: 'https://storage.test/fdr-15.pdf' } });
+      return Promise.reject(new Error(`Unexpected GET ${url}`));
+    });
+
+    renderWithQueryClient(
+      <MemoryRouter initialEntries={['/institution/fdrs/15']}>
+        <Routes><Route path="/institution/fdrs/:id" element={<InstitutionFdrDetail/>}/></Routes>
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByTitle('FDR scan for FDR-15')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Replace scan and retry extraction')).not.toBeInTheDocument();
+  });
+
   it('logs in and routes an institution to its portal', async () => {
     client.post.mockResolvedValue({data:{mfa_required:false,user:{id:1,email:'school@example.test',role:'institution',institution_id:1}}});
     render(<MemoryRouter initialEntries={['/login?portal=institution']}><Routes><Route path="/login" element={<Login/>}/><Route path="/institution" element={<p>Institution portal ready</p>}/></Routes></MemoryRouter>);

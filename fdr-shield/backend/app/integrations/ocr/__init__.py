@@ -19,6 +19,9 @@ def get_engine() -> FdrExtractor:
     if engine == 'ollama_vision':
         from app.integrations.ocr.ollama_vision_engine import OllamaVisionEngine
         return OllamaVisionEngine()
+    if engine == 'ocr_space':
+        from app.integrations.ocr.ocr_space_engine import OcrSpaceEngine
+        return OcrSpaceEngine()
     if engine == 'easyocr':
         from app.integrations.ocr.easyocr_engine import EasyOcrEngine
         return EasyOcrEngine()

@@ -9,3 +9,9 @@ export function formatDate(iso) {
   // dd MMM yyyy via date-fns
   return iso?new Intl.DateTimeFormat('en-IN',{dateStyle:'medium'}).format(new Date(iso)):'—';
 }
+
+export function formatDateTime(iso) {
+  return iso
+    ? new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(iso))
+    : '—';
+}

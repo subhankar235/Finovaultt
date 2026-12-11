@@ -23,7 +23,7 @@ async def verify_with_bank(bank_name: str, fdr_number: str, holder: str) -> Bank
             maturity_date=data.get('maturity_date'),holder=data.get('holder_name'),
             verification_status='matched' if found else 'no_match',
             verification_message='Demo bank fixture matched; this is not independent bank confirmation.' if found
-                else 'No matching record was found in the demo bank gateway; this is not an independent bank lookup.')
+                else 'This FDR number is not present in the local demo bank fixtures. The gateway does not query State Bank of India records, so this result does not indicate whether the real bank has the FDR.')
     except (httpx.HTTPError, ValueError, TypeError) as exc:
         logger.warning('Demo bank verification unavailable (%s).', type(exc).__name__)
         return BankVerifyResponse(found=False,verification_status='gateway_unavailable',

@@ -130,7 +130,8 @@ async def validate_fdr(session: AsyncSession, fdr: FDR,
         duplicate_id = await session.scalar(select(FDR.id).where(
             func.lower(FDR.fdr_number) == number, FDR.id != fdr.id).limit(1))
         if duplicate_id:
-            findings.append(_finding('fdr_number', declared.get('fdr_number'), str(duplicate_id), 'high',
+            # The duplicate's database ID is registry evidence, not an OCR value.
+            findings.append(_finding('fdr_number', declared.get('fdr_number'), None, 'high',
                 'duplicate_instrument_reference', 'This FDR reference is already present in the registry and requires scrutiny.'))
 
     # OCR candidates are never promoted to external or human verification. Exact numeric/date

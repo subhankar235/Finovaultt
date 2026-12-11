@@ -132,7 +132,8 @@ Prefer automation? `docker compose exec backend python -m scripts.demo_flow` run
 | `APP_ENV` | `dev`, `test`, `prod` | Seeding is blocked outside dev/test |
 | `COOKIE_SECURE`, `FRONTEND_ORIGIN`, `CORS_ORIGINS`, `MFA_ENCRYPTION_KEY` | Production hardening | All required in prod, behind HTTPS |
 | `SUPER_ADMIN_SETUP_SECRET` | Enables `/super-admin/setup` | Remove after setup |
-| `OCR_ENGINE`, `OLLAMA_BASE_URL`, `OLLAMA_MODEL`, `OLLAMA_API_KEY`, `OCR_FORMAT_CHECK` | OCR | Compose defaults: `ollama_vision`, `https://ollama.com`, `gemma4:31b` |
+| `OCR_ENGINE`, `OCR_SPACE_API_KEY`, `OCR_SPACE_ENGINE`, `OCR_SPACE_LANGUAGE`, `OCR_SPACE_TIMEOUT_SECONDS` | OCR.space OCR | Development/Compose default: `ocr_space`, Engine 3 for table accuracy; add a free key to `backend/.env` |
+| `OLLAMA_BASE_URL`, `OLLAMA_MODEL`, `OLLAMA_API_KEY`, `OLLAMA_TIMEOUT`, `OCR_FORMAT_CHECK` | Optional Ollama OCR | Select with `OCR_ENGINE=ollama_vision`; Ollama provides the optional format screen |
 | `COMMAND_LLM_ENABLED`, `COMMAND_LLM_API_URL`, `COMMAND_LLM_MODEL`, `COMMAND_LLM_API_KEY` | Agent LLM | Separate from OCR; disabled by default |
 | `STORAGE_BACKEND` | `s3` or `local` | |
 | `S3_ENDPOINT`, `S3_PUBLIC_ENDPOINT`, `S3_REGION`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_BUCKET` | Object storage | See [storage](#document-storage-minio--neon) |
@@ -202,11 +203,13 @@ Conversations are persisted per user; follow-up context is bounded and used only
 
 ## OCR
 
-Compose defaults to `OCR_ENGINE=ollama_vision` with `gemma4:31b` at `https://ollama.com`. Set `OLLAMA_API_KEY` in `backend/.env` (OCR only).
+Development/Compose defaults to `OCR_ENGINE=ocr_space` and `OCR_SPACE_ENGINE=3`, OCR.space's accuracy-focused engine for tables and forms. Its free tier has a smaller monthly allowance for Engine 3 than Engine 2; set `OCR_SPACE_ENGINE=2` if you need more monthly conversions. Create a free OCR.space API key and set `OCR_SPACE_API_KEY` in the ignored `backend/.env`; the key is sent only by the backend in an HTTPS header. OCR.space's free API currently limits each image to 1 MB, so rendered pages are recompressed before upload. Up to two pages are submitted separately per preview.
 
-- With `OCR_FORMAT_CHECK=true`, Ollama also provides a bank-neutral, **advisory** FDR-like format screen in preview and official review.
+- Scans are sent to OCR.space for extraction. Only use it if your organization permits sending these documents to an external provider.
+- OCR.space extracts text and parses likely fields but does not perform the generic FDR format screen; the UI displays “not checked.”
+- To use Ollama instead, set `OCR_ENGINE=ollama_vision` and configure `OLLAMA_BASE_URL`, `OLLAMA_MODEL`, and `OLLAMA_API_KEY`. With `OCR_FORMAT_CHECK=true`, Ollama also provides a bank-neutral, **advisory** FDR-like format screen.
 - Offline EasyOCR/Tesseract modes extract fields but skip the visual format screen.
-- If the provider fails, the preview shows an error, manual entry still works, and the record stays **unverified**.
+- No sample or dummy extraction is returned. If the key is missing, provider fails, or no text is recognized, preview clearly falls back to manual entry; the record stays **unverified**.
 
 ## Document storage (MinIO / Neon)
 
@@ -299,7 +302,7 @@ Full coverage, failure-injection procedures, deployment/rollback steps, acceptan
 | Randomly logged out / cookies missing | Mixing `localhost` and `127.0.0.1`; use one consistently |
 | Port 5432 conflict | Compose exposes Postgres on host `5434` by default; change via `POSTGRES_HOST_PORT` |
 | Document links don't open in browser | `S3_PUBLIC_ENDPOINT` not browser-reachable |
-| OCR preview errors | Missing/invalid `OLLAMA_API_KEY`; enter fields manually (record stays unverified) |
+| OCR preview errors | Check the selected provider's key/quota (`OCR_SPACE_API_KEY` by default); manual entry remains available and the record stays unverified |
 | Command Center says "fallback" | Agent LLM disabled, unreachable, timed out or returned invalid output |
 | Status screens empty after DB upgrade | Run `python -m scripts.backfill_workflows` |
 | Invite / reset link not received | Check Mailhog at http://localhost:8025 |
