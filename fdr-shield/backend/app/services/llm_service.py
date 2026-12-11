@@ -139,7 +139,11 @@ def grounded_fallback(tool_name: str, tool_result: dict) -> str:
 
     if tool_name == 'recheck_document':
         count = tool_result.get('rechecked_count', 0)
-        return f"Started document reprocessing for {count} FDR record(s). This is not bank verification."
+        return (
+            f"Started fresh OCR and validation processing for {count} FDR record(s). "
+            "The workflow may consult the configured demo bank gateway; no real bank was contacted, "
+            "and verification results are not complete yet."
+        )
 
     if tool_name == 'escalate_cases':
         return f"Escalated {tool_result.get('escalated_count', 0)} case(s) through the portal workflow."

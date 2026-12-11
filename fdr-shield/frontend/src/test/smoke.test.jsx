@@ -110,6 +110,36 @@ describe('NidhiTrack UI smoke tests', () => {
     expect(screen.queryByRole('button', { name: /Previous request 1/ })).not.toBeInTheDocument();
   });
 
+  it('shows completed-step progress and an active indicator without claiming a false zero percent', async () => {
+    client.get.mockImplementation((url) => {
+      if (url === '/commands') return Promise.resolve({ data: [{
+        id: 9,
+        raw_command: 'Count records and list recent FDRs',
+        status: 'running',
+        mode: 'action',
+        created_at: new Date(Date.UTC(2026, 0, 9)).toISOString(),
+      }] });
+      if (url === '/commands/9') return Promise.resolve({ data: {
+        command_id: 9,
+        status: 'running',
+        steps: [
+          { step: 1, tool: 'count_fdrs', status: 'succeeded' },
+          { step: 2, tool: 'list_recent_fdrs', status: 'running' },
+        ],
+        current_step: 'Running step 2 of 2',
+      } });
+      return Promise.reject(new Error(`Unexpected GET ${url}`));
+    });
+    renderWithQueryClient(<MemoryRouter><CommandCenter/></MemoryRouter>);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Show previous results (1)' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Count records and list recent FDRs/ }));
+
+    expect(await screen.findByText('50% completed · 1 of 2 steps')).toBeInTheDocument();
+    expect(screen.getByRole('progressbar', { name: 'Execution progress' })).toHaveAttribute('aria-valuenow', '50');
+    expect(screen.queryByText('0% completed')).not.toBeInTheDocument();
+  });
+
   it('disables a Command Center write confirmation once the command is queued', async () => {
     client.get.mockResolvedValue({ data: [] });
     client.post.mockImplementation((url) => url === '/commands/interpret'
@@ -177,6 +207,31 @@ describe('NidhiTrack UI smoke tests', () => {
     expect(screen.queryByText(/LLM answer grounded/)).not.toBeInTheDocument();
     expect(screen.queryByText(/Show structured database result/)).not.toBeInTheDocument();
     expect(screen.queryByText(/"fdr_number"/)).not.toBeInTheDocument();
+  });
+
+  it('renders all successful task answers instead of hiding later steps', async () => {
+    client.get.mockImplementation((url) => {
+      if (url === '/commands') return Promise.resolve({ data: [{
+        id: 15, raw_command: 'Count records and list recent FDRs', status: 'succeeded',
+      }] });
+      if (url === '/commands/15') return Promise.resolve({ data: {
+        command_id: 15, status: 'succeeded',
+        result_summary: 'Step 1 count result.\\nStep 2 recent result.',
+        steps: [
+          { step: 1, task_id: 'count', tool: 'count_fdrs', status: 'succeeded',
+            result: { answer: 'There are 12 FDR records.' } },
+          { step: 2, task_id: 'recent', tool: 'list_recent_fdrs', status: 'succeeded',
+            result: { answer: 'Here are the 2 most recently created FDR records.' } },
+        ],
+      } });
+      return Promise.reject(new Error(`Unexpected GET ${url}`));
+    });
+    renderWithQueryClient(<MemoryRouter><CommandCenter/></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Show previous results (1)' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Count records and list recent FDRs/ }));
+
+    expect(await screen.findByText('There are 12 FDR records.')).toBeInTheDocument();
+    expect(screen.getByText('Here are the 2 most recently created FDR records.')).toBeInTheDocument();
   });
 
   it('accepts a supported upload and reports the selected file', () => {

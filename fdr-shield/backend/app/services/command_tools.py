@@ -2,7 +2,7 @@
 dry-run preview, and execution logic according to Phase 9 specifications.
 """
 from __future__ import annotations
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 import json
 import re
@@ -88,7 +88,8 @@ class SummarizeFailedNotificationsArgs(StrictCommandArgs):
 
 
 class RecheckDocumentArgs(StrictCommandArgs):
-    fdr_ref: str | list[str]
+    fdr_ref: str | list[str] | None = None
+    limit: int | None = Field(default=None, ge=1, le=20)
 
 
 class RetryNodeArgs(StrictCommandArgs):
@@ -183,6 +184,41 @@ class ToolDefinition:
     confirmation_check: Callable[[dict, list], bool]  # returns True if confirmation is required
     preview: Callable[[AsyncSession, User, BaseModel], Coroutine[Any, Any, dict]]
     execute: Callable[[AsyncSession, User, BaseModel, dict, Optional[Callable]], Coroutine[Any, Any, dict]]
+    description: str = ''
+    category: str = ''
+    risk_class: str = ''
+    prerequisites: tuple[str, ...] = ()
+    side_effect_class: str = ''
+    approval_policy: str = ''
+    timeout_seconds: int = 30
+    retry_policy: dict[str, Any] = field(default_factory=lambda: {'max_attempts': 1, 'retry_on': []})
+    idempotent: bool | None = None
+    output_schema: dict[str, Any] = field(default_factory=lambda: {
+        'type': 'object',
+        'description': 'JSON object returned by this registered adapter; strict output-model validation is pending.',
+    })
+
+    def __post_init__(self) -> None:
+        """Fill safe metadata defaults while keeping the registry the source of truth."""
+        if not self.description:
+            self.description = (
+                f"Run the registered {self.name.replace('_', ' ')} capability "
+                'using data authorized for the authenticated user.'
+            )
+        if not self.category:
+            self.category = 'record_lookup' if self.tool_type == 'read' else 'record_operation'
+        if not self.risk_class:
+            self.risk_class = {'read': 'low', 'creates_drafts': 'moderate', 'mutating': 'high'}[self.tool_type]
+        if not self.side_effect_class:
+            self.side_effect_class = {
+                'read': 'none',
+                'creates_drafts': 'persisted_draft',
+                'mutating': 'business_state_change',
+            }[self.tool_type]
+        if not self.approval_policy:
+            self.approval_policy = 'never' if self.tool_type == 'read' else 'conditional'
+        if self.idempotent is None:
+            self.idempotent = self.tool_type == 'read'
 
 
 # ---------------------------------------------------------------------------
@@ -562,27 +598,51 @@ async def execute_summarize_failed_notifications(session: AsyncSession, actor: U
     return {'total_failed': len(targets), 'by_channel': by_channel, 'details': targets[:20]}
 
 
-# 5. recheck_document(fdr) — mutating (PURE node); yes if >1 case
+# 5. recheck_document(fdr) — confirmed mutating workflow reprocess
 async def preview_recheck_document(session: AsyncSession, actor: User, args: RecheckDocumentArgs) -> dict:
-    refs = [args.fdr_ref] if isinstance(args.fdr_ref, str) else args.fdr_ref
-    if not refs or len(refs)>20:
-        raise InvalidStateTransition('Document recheck supports 1 to 20 explicitly identified FDR references per request.')
+    if bool(args.fdr_ref) == bool(args.limit):
+        raise InvalidStateTransition(
+            'Provide either explicit FDR reference(s) or a recent-record limit for verification.'
+        )
+    if args.limit:
+        query = select(FDR)
+        if actor.role == Role.INSTITUTION.value:
+            query = query.where(FDR.institution_id == actor.institution_id)
+        rows = list((await session.scalars(
+            query.order_by(FDR.id.desc()).limit(args.limit)
+        )).all())
+        selected_fdrs = rows
+    else:
+        refs = [args.fdr_ref] if isinstance(args.fdr_ref, str) else args.fdr_ref
+        if not refs or len(refs) > 20:
+            raise InvalidStateTransition(
+                'Verification supports 1 to 20 explicitly identified or recently created FDRs per request.'
+            )
+        selected_fdrs = [
+            await resolve_fdr_reference(session, actor, ref) for ref in refs
+        ]
+    if not selected_fdrs:
+        raise InvalidStateTransition('No FDR records matched the verification request.')
     targets = []
     snapshot = []
-    for ref in refs:
-        fdr = await resolve_fdr_reference(session, actor, ref)
+    for fdr in selected_fdrs:
         workflow = await resolve_workflow_for_fdr(session, fdr.id)
         targets.append({'fdr_id': fdr.id, 'fdr_number': fdr.fdr_number, 'workflow_id': workflow.id})
         snapshot.append({
             'fdr_id': fdr.id, 'workflow_id': workflow.id, 'legacy_status': fdr.status,
             'workflow_version': workflow.workflow_version, 'execution_state': workflow.execution_state
         })
-    is_bulk = len(targets) > 1
     return {
         'targets': targets,
         'snapshot': snapshot,
-        'effect_summary': f'Start fresh extraction and validation execution for {len(targets)} FDR(s).',
-        'warnings': ['Multiple cases targeted: confirmation required before running document recheck.'] if is_bulk else []
+        'effect_summary': (
+            f'Start a fresh OCR, validation, and configured demo-bank-gateway workflow '
+            f'for {len(targets)} FDR(s). This does not contact a real bank or immediately '
+            'establish authenticity.'
+        ),
+        'warnings': [
+            'Confirmation is required. Results are produced asynchronously; the demo bank gateway is not a real bank.'
+        ],
     }
 
 
@@ -792,12 +852,16 @@ TOOLS: Dict[str, ToolDefinition] = {
     'get_task_status':ToolDefinition(name='get_task_status',tool_type='read',
         args_model=GetTaskStatusArgs,
         required_roles={Role.AICTE_OFFICIAL.value,Role.ADMIN.value,Role.INSTITUTION.value},
+        description='Retrieve persisted status, progress, and safe result summary for a command owned by the caller.',
+        category='command_monitoring',
         max_batch_size=1,is_bulk=False,confirmation_check=lambda args,targets:False,
         preview=preview_get_task_status,execute=execute_get_task_status),
     'analyze_maturing_discrepancies':ToolDefinition(
         name='analyze_maturing_discrepancies',tool_type='read',
         args_model=AnalyzeMaturingDiscrepanciesArgs,
         required_roles={Role.AICTE_OFFICIAL.value,Role.ADMIN.value,Role.INSTITUTION.value},
+        description='Aggregate authorized FDRs approaching maturity and their unresolved discrepancy observations.',
+        category='portfolio_analysis',
         max_batch_size=200,is_bulk=False,confirmation_check=lambda args,targets:False,
         preview=preview_analyze_maturing_discrepancies,
         execute=execute_analyze_maturing_discrepancies,
@@ -807,6 +871,8 @@ TOOLS: Dict[str, ToolDefinition] = {
         tool_type='read',
         args_model=ListRecentFdrsArgs,
         required_roles={Role.AICTE_OFFICIAL.value, Role.ADMIN.value, Role.INSTITUTION.value},
+        description='List recently created FDRs visible to the authenticated caller, optionally filtered by record status.',
+        category='record_lookup',
         max_batch_size=50,
         is_bulk=False,
         confirmation_check=lambda args, targets: False,
@@ -818,6 +884,8 @@ TOOLS: Dict[str, ToolDefinition] = {
         tool_type='read',
         args_model=CountFdrsArgs,
         required_roles={Role.AICTE_OFFICIAL.value, Role.ADMIN.value, Role.INSTITUTION.value},
+        description='Count FDR records visible within the authenticated caller’s authorization scope.',
+        category='portfolio_analysis',
         max_batch_size=1,
         is_bulk=False,
         confirmation_check=lambda args, targets: False,
@@ -828,6 +896,8 @@ TOOLS: Dict[str, ToolDefinition] = {
         name='list_unresolved_discrepancies',tool_type='read',
         args_model=ListDiscrepanciesArgs,
         required_roles={Role.AICTE_OFFICIAL.value,Role.ADMIN.value,Role.INSTITUTION.value},
+        description='List unresolved discrepancy observations for FDRs visible to the authenticated caller.',
+        category='record_review',
         max_batch_size=200,is_bulk=False,confirmation_check=lambda args,targets:False,
         preview=preview_list_unresolved_discrepancies,
         execute=execute_list_unresolved_discrepancies),
@@ -836,6 +906,8 @@ TOOLS: Dict[str, ToolDefinition] = {
         tool_type='read',
         args_model=FindFdrsArgs,
         required_roles={Role.AICTE_OFFICIAL.value, Role.ADMIN.value, Role.INSTITUTION.value},
+        description='Find authorized FDRs matching a maturity horizon and optional bank or amount constraints.',
+        category='record_search',
         max_batch_size=200,
         is_bulk=False,
         confirmation_check=lambda args, targets: False,
@@ -892,8 +964,12 @@ TOOLS: Dict[str, ToolDefinition] = {
         args_model=RecheckDocumentArgs,
         required_roles={Role.AICTE_OFFICIAL.value},
         max_batch_size=20,
-        is_bulk=False,  # dynamically True if len(targets) > 1
-        confirmation_check=lambda args, targets: len(targets) > 1,  # "yes if >1 case"
+        is_bulk=True,
+        description=(
+            'Start a confirmed fresh OCR, validation, and configured demo-bank-gateway workflow '
+            'for explicit FDR references or a recent-record limit; this is not real-bank confirmation.'
+        ),
+        confirmation_check=lambda args, targets: True,
         preview=preview_recheck_document,
         execute=execute_recheck_document,
     ),
@@ -953,6 +1029,46 @@ TOOLS: Dict[str, ToolDefinition] = {
         execute=execute_escalate_cases,
     ),
 }
+
+
+def validate_tool_registry(registry: Dict[str, ToolDefinition] | None = None) -> None:
+    """Fail closed when a capability is registered without its safety contract."""
+    registry = registry if registry is not None else TOOLS
+    valid_roles = {role.value for role in Role}
+    valid_risks = {'low', 'moderate', 'high', 'critical'}
+    valid_approvals = {'never', 'conditional', 'required'}
+    for key, tool in registry.items():
+        if key != tool.name:
+            raise ValueError(f"Registered capability key '{key}' does not match its declared name.")
+        if not isinstance(tool.args_model, type) or not issubclass(tool.args_model, BaseModel):
+            raise ValueError(f"Capability '{key}' must define a Pydantic input model.")
+        if not tool.description.strip() or not tool.category.strip():
+            raise ValueError(f"Capability '{key}' must define a description and category.")
+        if not tool.required_roles or not tool.required_roles.issubset(valid_roles):
+            raise ValueError(f"Capability '{key}' has an invalid authorization policy.")
+        if tool.risk_class not in valid_risks or tool.approval_policy not in valid_approvals:
+            raise ValueError(f"Capability '{key}' has invalid risk or approval metadata.")
+        if tool.tool_type == 'read' and tool.approval_policy != 'never':
+            raise ValueError(f"Read-only capability '{key}' cannot request mutation approval.")
+        if tool.tool_type != 'read' and tool.approval_policy == 'never':
+            raise ValueError(f"State-changing capability '{key}' cannot bypass approval policy.")
+        if tool.max_batch_size < 1 or tool.timeout_seconds < 1:
+            raise ValueError(f"Capability '{key}' must define positive batch and timeout limits.")
+        if not isinstance(tool.output_schema, dict) or tool.output_schema.get('type') != 'object':
+            raise ValueError(f"Capability '{key}' must declare a JSON object output schema.")
+        attempts = tool.retry_policy.get('max_attempts') if isinstance(tool.retry_policy, dict) else None
+        if not isinstance(attempts, int) or not 1 <= attempts <= 5:
+            raise ValueError(f"Capability '{key}' must declare a bounded retry policy.")
+        if not callable(tool.preview) or not callable(tool.execute) or not callable(tool.confirmation_check):
+            raise ValueError(f"Capability '{key}' is missing a server-side adapter or approval check.")
+
+
+def validate_tool_output(tool: ToolDefinition, result: Any) -> dict[str, Any]:
+    """Enforce the registered JSON-object output boundary before results are persisted."""
+    if not isinstance(result, dict):
+        raise ValueError(f"Capability '{tool.name}' returned a non-object result.")
+    return result
+
 
 # Mapping of Step 9.2 Action Schema intents to canonical tools
 INTENT_TO_TOOL = {

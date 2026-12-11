@@ -134,19 +134,254 @@ def test_natural_language_multitool_plan_is_validated_confirmed_and_executes_onl
     asyncio.run(run())
 
 
+def test_worker_recovery_skips_succeeded_steps_and_blocks_uncertain_mutations(monkeypatch):
+    from app.services import command_service
+
+    async def run():
+        engine = create_async_engine('sqlite+aiosqlite:///:memory:', poolclass=StaticPool,
+            connect_args={'check_same_thread': False})
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        async with factory() as session:
+            actor = User(email='recovery-official@example.test', full_name='Official',
+                password_hash='x', role=Role.AICTE_OFFICIAL.value, status='active', is_active=True)
+            session.add(actor)
+            await session.flush()
+            prior_step = {
+                'step': 1, 'task_id': 'count', 'tool': 'count_fdrs', 'status': 'succeeded',
+                'result': {'answer': 'Previously completed count.', 'data': {'count': 0}},
+            }
+            command = CommandExecution(
+                user_id=actor.id, raw_command='Count FDRs', idempotency_key='recovery-read',
+                interpreted_plan={'actions': [{
+                    'step': 1, 'task_id': 'count', 'tool': 'count_fdrs', 'args': {},
+                    'resolved_targets': [], 'state_snapshot': [],
+                }], 'state_snapshot': [], 'objective_coverage': []},
+                authorization_result={'allowed': True}, requires_confirmation=False,
+                status='running', worker_lease_until=datetime.now(timezone.utc)-timedelta(minutes=1),
+                steps=[prior_step],
+            )
+            session.add(command)
+            await session.flush()
+
+            async def must_not_rerun(*args, **kwargs):
+                raise AssertionError('A persisted successful task must not be executed again.')
+
+            monkeypatch.setattr(command_service.TOOLS['count_fdrs'], 'execute', must_not_rerun)
+            await command_service.execute(session, command.id)
+            assert command.status == 'succeeded'
+            assert command.steps[0]['status'] == 'succeeded'
+
+            mutation = CommandExecution(
+                user_id=actor.id, raw_command='Pause an FDR', idempotency_key='recovery-write',
+                interpreted_plan={'actions': [{
+                    'step': 1, 'task_id': 'pause', 'tool': 'pause_case',
+                    'args': {'fdr_ref': 'FDR-UNCERTAIN'}, 'resolved_targets': [],
+                    'state_snapshot': [],
+                }], 'state_snapshot': [], 'objective_coverage': []},
+                authorization_result={'allowed': True}, requires_confirmation=True,
+                status='running', worker_lease_until=datetime.now(timezone.utc)-timedelta(minutes=1),
+                steps=[{
+                    'step': 1, 'task_id': 'pause', 'tool': 'pause_case', 'status': 'running',
+                }],
+            )
+            session.add(mutation)
+            await session.flush()
+            await command_service.execute(session, mutation.id)
+            assert mutation.status == 'blocked'
+            assert mutation.steps[0]['status'] == 'blocked'
+            assert 'outcome requires official review' in mutation.steps[0]['error']
+        await engine.dispose()
+
+    asyncio.run(run())
+
+
+def test_independent_read_tasks_run_in_parallel_and_preserve_partial_results(monkeypatch):
+    from app.services import command_service
+
+    async def run():
+        engine = create_async_engine('sqlite+aiosqlite:///:memory:', poolclass=StaticPool,
+            connect_args={'check_same_thread': False})
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        monkeypatch.setattr(command_service, 'SessionLocal', factory)
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        active = 0
+        max_active = 0
+
+        async def delayed_result(payload):
+            nonlocal active, max_active
+            active += 1
+            max_active = max(max_active, active)
+            await asyncio.sleep(0.05)
+            active -= 1
+            if payload == 'fail':
+                raise RuntimeError('private diagnostic')
+            return {'records': []}
+
+        async def failed_count(*args, **kwargs):
+            return await delayed_result('fail')
+
+        async def successful_recent(*args, **kwargs):
+            return await delayed_result('ok')
+
+        monkeypatch.setattr(command_service.TOOLS['count_fdrs'], 'execute', failed_count)
+        monkeypatch.setattr(command_service.TOOLS['list_recent_fdrs'], 'execute', successful_recent)
+        async with factory() as session:
+            actor = User(email='parallel-official@example.test', full_name='Official',
+                password_hash='x', role=Role.AICTE_OFFICIAL.value, status='active', is_active=True)
+            session.add(actor)
+            await session.flush()
+            actions = [
+                {'step': 1, 'task_id': 'count', 'tool': 'count_fdrs', 'args': {},
+                 'depends_on_tasks': [], 'state_snapshot': []},
+                {'step': 2, 'task_id': 'recent', 'tool': 'list_recent_fdrs',
+                 'args': {'limit': 2}, 'depends_on_tasks': [], 'state_snapshot': []},
+            ]
+            command = CommandExecution(
+                user_id=actor.id, raw_command='Count and list recent FDRs',
+                idempotency_key='parallel-independent-reads',
+                interpreted_plan={'actions': actions, 'state_snapshot': [], 'objective_coverage': []},
+                authorization_result={'allowed': True}, requires_confirmation=False,
+                status='confirmed',
+                steps=[
+                    {'step': action['step'], 'task_id': action['task_id'],
+                     'tool': action['tool'], 'status': 'pending'}
+                    for action in actions
+                ],
+            )
+            session.add(command)
+            await session.flush()
+            await command_service.execute(session, command.id)
+
+            assert max_active == 2
+            assert command.status == 'partially_completed'
+            assert [step['status'] for step in command.steps] == ['failed', 'succeeded']
+            assert 'private diagnostic' not in (command.result_summary or '')
+            assert 'successful results are shown' in command.result_summary
+        await engine.dispose()
+
+    asyncio.run(run())
+
+
+def test_mixed_task_graph_continues_independent_work_and_blocks_only_dependents(monkeypatch):
+    from app.services import command_service
+
+    async def run():
+        engine = create_async_engine('sqlite+aiosqlite:///:memory:', poolclass=StaticPool,
+            connect_args={'check_same_thread': False})
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+
+        async def fail_count(*args, **kwargs):
+            raise RuntimeError('private tool failure')
+
+        async def list_recent(*args, **kwargs):
+            return {'records': []}
+
+        async def should_not_run(*args, **kwargs):
+            raise AssertionError('A dependent task must not run after its prerequisite failed.')
+
+        monkeypatch.setattr(command_service.TOOLS['count_fdrs'], 'execute', fail_count)
+        monkeypatch.setattr(command_service.TOOLS['list_recent_fdrs'], 'execute', list_recent)
+        monkeypatch.setattr(command_service.TOOLS['get_fdr_details'], 'execute', should_not_run)
+        async with factory() as session:
+            actor = User(email='mixed-graph-official@example.test', full_name='Official',
+                password_hash='x', role=Role.AICTE_OFFICIAL.value, status='active', is_active=True)
+            session.add(actor)
+            await session.flush()
+            actions = [
+                {'step': 1, 'task_id': 'count', 'tool': 'count_fdrs', 'args': {},
+                 'depends_on_tasks': [], 'state_snapshot': []},
+                {'step': 2, 'task_id': 'recent', 'tool': 'list_recent_fdrs',
+                 'args': {'limit': 2}, 'depends_on_tasks': [], 'state_snapshot': []},
+                {'step': 3, 'task_id': 'details', 'tool': 'get_fdr_details',
+                 'args': {'fdr_ref': 'FDR-TEST'}, 'depends_on_tasks': ['count'],
+                 'state_snapshot': []},
+            ]
+            command = CommandExecution(
+                user_id=actor.id, raw_command='Count, list recent, and inspect a dependent record',
+                idempotency_key='mixed-task-graph-failure',
+                interpreted_plan={'actions': actions, 'state_snapshot': [], 'objective_coverage': []},
+                authorization_result={'allowed': True}, requires_confirmation=False,
+                status='confirmed',
+                steps=[
+                    {'step': action['step'], 'task_id': action['task_id'],
+                     'tool': action['tool'], 'status': 'pending',
+                     'depends_on_tasks': action['depends_on_tasks']}
+                    for action in actions
+                ],
+            )
+            session.add(command)
+            await session.flush()
+            await command_service.execute(session, command.id)
+
+            assert [step['status'] for step in command.steps] == ['failed', 'succeeded', 'blocked']
+            assert command.status == 'partially_completed'
+            assert 'private tool failure' not in (command.result_summary or '')
+            assert 'successful results are shown' in command.result_summary
+        await engine.dispose()
+
+    asyncio.run(run())
+
+
 def test_command_objective_extractor_refuses_unsupported_work_and_detects_omitted_operations():
     from app.services.command_service import (
-        _evaluate_objective_coverage, _parse_scheduled_followup, _required_command_objectives,
+        _evaluate_objective_coverage, _parse_offline, _parse_scheduled_followup,
+        _required_command_objectives, _validate_offline_intent,
     )
 
     objectives = _required_command_objectives(
         'Find FDRs expiring soon and prepare reminder drafts for them'
     )
     assert {item['key'] for item in objectives} == {'maturity_search', 'reminder_drafts'}
+    review_objectives = _required_command_objectives(
+        'What are the recorded details and unresolved discrepancies for FDR-1024?'
+    )
+    assert {item['key'] for item in review_objectives} == {
+        'authorized_case_details', 'discrepancy_review',
+    }
+    assert 'maturity_search' not in {
+        item['key'] for item in _required_command_objectives(
+            'Show the 4 most recently created FDRs with maturity date and verification level.'
+        )
+    }
     scheduled_at, query = _parse_scheduled_followup('Find the latest FDRs and check again tomorrow')
     assert scheduled_at is not None and query == 'Find the latest FDRs'
-    with pytest.raises(InvalidStateTransition, match='cannot perform external bank verification'):
-        _required_command_objectives('Verify this FDR with the bank')
+    with pytest.raises(InvalidStateTransition, match='Only the configured demo bank gateway'):
+        _required_command_objectives('Verify this FDR with a real bank')
+    status_objectives = _required_command_objectives(
+        'Check the recorded verification status for the 2 most recent FDRs'
+    )
+    assert {item['key'] for item in status_objectives} == {
+        'recent_records', 'recorded_verification_status',
+    }
+    composed = _parse_offline(
+        'Show the 2 most recent FDRs, then list unresolved discrepancies'
+    )
+    assert [item['tool'] for item in composed['actions']] == [
+        'list_recent_fdrs', 'list_unresolved_discrepancies',
+    ]
+    verification_request = 'Verify and review the 2 most recent FDRs'
+    assert {item['key'] for item in _required_command_objectives(verification_request)} == {
+        'fresh_verification_run', 'recent_records',
+    }
+    verification_plan = _validate_offline_intent(
+        verification_request, Role.AICTE_OFFICIAL.value
+    )
+    assert [action['tool'] for action in verification_plan] == [
+        'recheck_document', 'list_recent_fdrs',
+    ]
+    assert verification_plan[0]['args'] == {'limit': 2}
+    verification_with_status = _validate_offline_intent(
+        'Verify and review the 2 most recent FDRs with verification level',
+        Role.AICTE_OFFICIAL.value,
+    )
+    assert [action['tool'] for action in verification_with_status] == [
+        'recheck_document', 'list_recent_fdrs',
+    ]
     with pytest.raises(InvalidStateTransition, match='cannot send them'):
         _required_command_objectives('Send reminders for FDRs maturing soon')
     evaluated = _evaluate_objective_coverage(
@@ -155,6 +390,36 @@ def test_command_objective_extractor_refuses_unsupported_work_and_detects_omitte
         'succeeded',
     )
     assert evaluated['objective_coverage'][0]['status'] == 'partially_completed'
+
+
+@pytest.mark.parametrize('task_statuses, terminal, expected', [
+    (['succeeded', 'succeeded'], 'succeeded', 'completed'),
+    (['succeeded', 'failed'], 'partially_completed', 'partially_completed'),
+    (['blocked', 'pending'], 'blocked', 'blocked'),
+    (['failed'], 'failed', 'failed'),
+    (['cancelled'], 'cancelled', 'cancelled'),
+])
+def test_goal_completion_evaluator_tracks_original_tasks_and_actual_evidence(
+    task_statuses, terminal, expected,
+):
+    from app.services.command_service import _evaluate_goal_completion
+
+    actions = [
+        {'task_id': f'task-{index}', 'tool': f'tool_{index}', 'resolved_targets': []}
+        for index in range(1, len(task_statuses) + 1)
+    ]
+    steps = [
+        {
+            'task_id': f'task-{index}', 'tool': f'tool_{index}', 'status': status,
+            **({'result': {'actual': True}} if status == 'succeeded' else {}),
+        }
+        for index, status in enumerate(task_statuses, 1)
+    ]
+    result = _evaluate_goal_completion({'actions': actions}, steps, terminal)
+    evaluation = result['goal_evaluation']
+    assert evaluation['status'] == expected
+    assert evaluation['required_task_count'] == len(task_statuses)
+    assert evaluation['completed_task_count'] == task_statuses.count('succeeded')
 
 
 def test_confirmed_delayed_read_command_is_persisted_cancellable_and_outbox_scheduled(monkeypatch):
@@ -197,19 +462,25 @@ def test_confirmed_delayed_read_command_is_persisted_cancellable_and_outbox_sche
     asyncio.run(run())
 
 
-def test_fdr_count_question_uses_authorized_database_count():
-    from app.services.command_service import _parse_offline
+def test_fdr_count_question_uses_authorized_database_count(monkeypatch):
+    from app.services.command_service import _parse_offline, _required_command_objectives, _validate_offline_intent
+    import app.services.command_service as command_service
     from app.services.command_tools import (
         CountFdrsArgs, ListRecentFdrsArgs, execute_count_fdrs,
-        execute_list_recent_fdrs, preview_count_fdrs, preview_list_recent_fdrs,
+        RecheckDocumentArgs, execute_list_recent_fdrs, preview_count_fdrs,
+        preview_list_recent_fdrs, preview_recheck_document,
     )
     from app.services.llm_service import grounded_fallback
+
+    async def deterministic_interpret(text, conversation=None, actor_role=None):
+        return _validate_offline_intent(text, actor_role), 'deterministic-test'
 
     async def run():
         engine=create_async_engine('sqlite+aiosqlite:///:memory:',poolclass=StaticPool,
             connect_args={'check_same_thread':False})
         factory=async_sessionmaker(engine,expire_on_commit=False)
         async with engine.begin() as conn:await conn.run_sync(Base.metadata.create_all)
+        monkeypatch.setattr(command_service, '_interpret_text', deterministic_interpret)
         async with factory() as session:
             one=Institution(aicte_id='AICTE-CMD-COUNT-1',name='Count College One',state='Delhi',
                 head_name='Principal',contact_email='count-one@example.test',
@@ -249,6 +520,16 @@ def test_fdr_count_question_uses_authorized_database_count():
             assert _parse_offline('show the last 2 submitted FDRs') == {
                 'intent':'LIST_RECENT_FDRS','args':{'limit':2,'state':'submitted'},
             }
+            combined_request = (
+                'Count all FDR records I am authorized to see, then show the 4 most recently '
+                'created FDRs with maturity date, record status, lifecycle state, and verification level.'
+            )
+            combined = _validate_offline_intent(combined_request, Role.AICTE_OFFICIAL.value)
+            assert [action['tool'] for action in combined] == ['count_fdrs', 'list_recent_fdrs']
+            assert combined[1]['args'] == {'limit': 4}
+            assert {objective['key'] for objective in _required_command_objectives(combined_request)} == {
+                'authorized_record_count', 'recent_records', 'recorded_verification_status',
+            }
             assert await preview_count_fdrs(session,official,CountFdrsArgs()) == {
                 'targets':[],'snapshot':[],
                 'effect_summary':'Count all FDR records visible to this user in the portal: 3.',
@@ -262,6 +543,29 @@ def test_fdr_count_question_uses_authorized_database_count():
             assert [item['fdr_number'] for item in recent_official['targets']] == [
                 'COUNT-3','COUNT-2',
             ]
+            async def workflow_for_target(_session, fdr_id):
+                return type('WorkflowStub', (), {
+                    'id': fdr_id + 100, 'workflow_version': 'fdr-case-v1',
+                    'execution_state': 'not_started',
+                })()
+
+            monkeypatch.setattr(
+                command_service, 'resolve_workflow_for_fdr', workflow_for_target
+            )
+            import app.services.command_tools as command_tools
+            monkeypatch.setattr(
+                command_tools, 'resolve_workflow_for_fdr', workflow_for_target
+            )
+            recheck_preview = await preview_recheck_document(
+                session, official, RecheckDocumentArgs(limit=2)
+            )
+            assert [item['fdr_number'] for item in recheck_preview['targets']] == [
+                'COUNT-3', 'COUNT-2',
+            ]
+            assert 'demo-bank-gateway' in recheck_preview['effect_summary']
+            assert command_tools.TOOLS['recheck_document'].confirmation_check(
+                {'limit': 2}, recheck_preview['targets']
+            ) is True
             recent_submitted = await preview_list_recent_fdrs(
                 session,official,ListRecentFdrsArgs(limit=2,state='submitted')
             )
@@ -288,6 +592,34 @@ def test_fdr_count_question_uses_authorized_database_count():
             )
             assert submitted_command is not None
             assert submitted_plan['args'] == {'limit': 2,'state':'submitted'}
+            async def incomplete_llm_plan(*args, **kwargs):
+                from app.schemas.workflow import CommandIntentModel
+                return CommandIntentModel(intent='count_fdrs', args={}, confidence=0.99), 'llm-test'
+
+            monkeypatch.setattr(command_service, '_interpret_text', incomplete_llm_plan)
+            combined_command, combined_plan = await interpret(
+                session,official,combined_request,'combined-count-and-recent-read-1',
+            )
+            assert combined_command is not None
+            assert combined_plan['interpreter'] == 'deterministic-composed-count-and-recent-v1'
+            assert [action['tool'] for action in combined_plan['actions']] == [
+                'count_fdrs','list_recent_fdrs',
+            ]
+            assert all(
+                objective['action_steps']
+                for objective in combined_plan['objective_coverage']
+            )
+            monkeypatch.setattr(command_service, '_interpret_text', deterministic_interpret)
+            verification_command, verification_plan = await interpret(
+                session, official, 'Verify and review the 2 most recent FDRs',
+                'verify-review-recent-two-confirmation',
+            )
+            assert verification_command is not None
+            assert [action['tool'] for action in verification_plan['actions']] == [
+                'recheck_document', 'list_recent_fdrs',
+            ]
+            assert verification_plan['actions'][0]['args'] == {'limit': 2}
+            assert verification_command.requires_confirmation is True
             actual_result = await execute_list_recent_fdrs(
                 session,institution_user,ListRecentFdrsArgs(limit=2),recent_plan,None
             )
@@ -342,7 +674,19 @@ def test_command_interpreter_uses_configured_llm_and_parses_structured_intent(mo
     assert interpreter == 'llm-structured-groq'
 
 
-def test_llm_tool_catalog_is_built_from_registered_tools_and_role_permissions():
+def test_llm_tool_catalog_is_built_from_registered_tools_and_role_permissions(monkeypatch):
+    from dataclasses import replace
+    from app.services.command_tools import TOOLS
+
+    new_tool = replace(
+        TOOLS['count_fdrs'],
+        name='temporary_registered_capability',
+        description='Count records using a newly registered test capability.',
+        category='test',
+        risk_class='low',
+    )
+    monkeypatch.setitem(TOOLS, 'temporary_registered_capability', new_tool)
+
     official={item['tool'] for item in _registered_tool_catalog(Role.AICTE_OFFICIAL.value)}
     admin_catalog=_registered_tool_catalog(Role.ADMIN.value)
     admin={item['tool'] for item in admin_catalog}
@@ -352,6 +696,67 @@ def test_llm_tool_catalog_is_built_from_registered_tools_and_role_permissions():
     assert 'recheck_document' not in admin
     assert all(item['kind']=='read' and not item['confirmation_required'] for item in admin_catalog)
     assert 'get_fdr_details' in institution and 'recheck_document' not in institution
+    dynamic = next(item for item in _registered_tool_catalog(Role.AICTE_OFFICIAL.value)
+        if item['tool'] == 'temporary_registered_capability')
+    assert dynamic['description'] == 'Count records using a newly registered test capability.'
+    assert dynamic['argument_schema'] == TOOLS['temporary_registered_capability'].args_model.model_json_schema()
+    assert dynamic['output_schema']['type'] == 'object'
+    assert dynamic['risk_class'] == 'low'
+    from app.services.command_service import _parse_llm_actions
+    planned = _parse_llm_actions(json.dumps({
+        'actions': [{'tool': 'temporary_registered_capability', 'args': {}}],
+        'confidence': 1.0,
+    }), Role.AICTE_OFFICIAL.value)
+    assert planned[0]['tool'] == 'temporary_registered_capability'
+
+
+def test_capability_registry_fails_closed_on_inconsistent_safety_metadata():
+    from dataclasses import replace
+    import pytest
+    from app.services.command_tools import TOOLS, validate_tool_registry
+
+    validate_tool_registry()
+    invalid = replace(TOOLS['count_fdrs'], approval_policy='required')
+    with pytest.raises(ValueError, match='Read-only capability'):
+        validate_tool_registry({'count_fdrs': invalid})
+    from app.services.command_tools import validate_tool_output
+    with pytest.raises(ValueError, match='non-object'):
+        validate_tool_output(TOOLS['count_fdrs'], ['not', 'an', 'object'])
+
+
+def test_dynamic_task_graph_validates_dependencies_and_orders_ready_tasks_stably():
+    from app.services.command_service import _parse_llm_actions
+
+    plan = _parse_llm_actions(json.dumps({
+        'actions': [
+            {'task_id': 'report', 'tool': 'list_recent_fdrs', 'args': {'limit': 3},
+             'depends_on_tasks': ['count']},
+            {'task_id': 'count', 'tool': 'count_fdrs', 'args': {}},
+        ],
+    }), Role.AICTE_OFFICIAL.value)
+    assert [action['task_id'] for action in plan] == ['count', 'report']
+    assert plan[1]['depends_on_tasks'] == ['count']
+
+
+@pytest.mark.parametrize('actions, message', [
+    (
+        [
+            {'task_id': 'a', 'tool': 'count_fdrs', 'args': {}, 'depends_on_tasks': ['b']},
+            {'task_id': 'b', 'tool': 'list_recent_fdrs', 'args': {'limit': 2},
+             'depends_on_tasks': ['a']},
+        ],
+        'dependency cycle',
+    ),
+    (
+        [{'task_id': 'a', 'tool': 'count_fdrs', 'args': {}, 'depends_on_tasks': ['missing']}],
+        'unknown dependency',
+    ),
+])
+def test_dynamic_task_graph_rejects_cycles_and_unknown_dependencies(actions, message):
+    from app.services.command_service import _parse_llm_actions
+
+    with pytest.raises(ValueError, match=message):
+        _parse_llm_actions(json.dumps({'actions': actions}), Role.AICTE_OFFICIAL.value)
 
 
 def test_provider_response_fences_and_common_intent_aliases_are_normalized(monkeypatch):

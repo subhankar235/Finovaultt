@@ -10,6 +10,7 @@ Phase 9 implementation with:
 - Cancellation before next step with UI note that completed steps are not rolled back
 """
 from __future__ import annotations
+import asyncio
 from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
@@ -22,6 +23,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.core.database import SessionLocal
 from app.core.enums import Role
 from app.core.exceptions import InvalidStateTransition, NotFound, PermissionDenied
 from app.models.fdr import FDR
@@ -35,6 +37,8 @@ from app.services.command_tools import (
     ToolDefinition,
     resolve_fdr_reference,
     resolve_workflow_for_fdr,
+    validate_tool_registry,
+    validate_tool_output,
 )
 from app.services.event_bus import get_event_bus
 from app.services.outbox_service import enqueue as enqueue_outbox
@@ -114,7 +118,9 @@ def _parse_llm_actions(content: str, actor_role: str | None):
     role_tools = {item['tool'] for item in _registered_tool_catalog(actor_role)}
     validated = []
     for index, action in enumerate(actions):
-        if not isinstance(action, dict) or set(action) - {'tool', 'args', 'depends_on'}:
+        if not isinstance(action, dict) or set(action) - {
+            'task_id', 'tool', 'args', 'depends_on', 'depends_on_tasks',
+        }:
             raise ValueError(f'Command action {index + 1} has an invalid shape.')
         tool_name = action.get('tool')
         if not isinstance(tool_name, str) or tool_name not in TOOLS or tool_name not in role_tools:
@@ -123,16 +129,28 @@ def _parse_llm_actions(content: str, actor_role: str | None):
         dependency = action.get('depends_on')
         if dependency is not None:
             if not isinstance(dependency, int) or isinstance(dependency, bool) or not 1 <= dependency < index + 1:
-                raise ValueError(f'Command action {index + 1} has an invalid dependency.')
-            prior_tool = validated[dependency - 1]['tool']
+                raise ValueError(f'Command action {index + 1} has an invalid legacy dependency.')
+            prior_tool = actions[dependency - 1].get('tool')
             if tool_name != 'prepare_reminders' or prior_tool != 'find_fdrs':
                 raise ValueError('This dependency combination is not supported.')
+            if dependency == index + 1:
+                raise ValueError(f'Command action {index + 1} cannot depend on itself.')
+        task_id = action.get('task_id', f'task-{index + 1}')
+        if not isinstance(task_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', task_id):
+            raise ValueError(f'Command action {index + 1} has an invalid task identifier.')
+        dependencies = action.get('depends_on_tasks', [])
+        if not isinstance(dependencies, list) or any(
+            not isinstance(item, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', item)
+            for item in dependencies
+        ):
+            raise ValueError(f'Command action {index + 1} has invalid task dependencies.')
         canonical_intent = next(
             (key.lower() for key, registered in INTENT_TO_TOOL.items()
              if key.isupper() and registered == tool_name),
             tool_name,
         )
         validated.append({
+            'task_id': task_id,
             'intent': canonical_intent,
             'tool': tool_name,
             # Do not persist optional nulls as explicit arguments. Besides keeping
@@ -141,26 +159,100 @@ def _parse_llm_actions(content: str, actor_role: str | None):
             'args': typed_args.model_dump(exclude_none=True),
             'confidence': confidence,
             'depends_on': dependency,
+            'depends_on_tasks': dependencies,
         })
-    return validated
+    return _validate_and_order_task_graph(validated)
+
+
+def _validate_and_order_task_graph(actions: list[dict]) -> list[dict]:
+    """Validate task identifiers/dependencies and return stable topological order."""
+    by_id = {}
+    for action in actions:
+        task_id = action['task_id']
+        if task_id in by_id:
+            raise ValueError('Command plan contains duplicate task identifiers.')
+        by_id[task_id] = action
+
+    for action in actions:
+        dependencies = list(action.get('depends_on_tasks') or [])
+        legacy = action.get('depends_on')
+        if legacy is not None:
+            dependencies.append(actions[legacy - 1]['task_id'])
+        if action['task_id'] in dependencies:
+            raise ValueError('A command task cannot depend on itself.')
+        if len(dependencies) != len(set(dependencies)):
+            raise ValueError('Command task dependencies must be unique.')
+        missing = set(dependencies) - by_id.keys()
+        if missing:
+            raise ValueError('Command plan references an unknown dependency task.')
+        action['depends_on_tasks'] = dependencies
+
+    ordered = []
+    remaining = list(actions)
+    completed: set[str] = set()
+    while remaining:
+        ready = next(
+            (action for action in remaining
+             if set(action['depends_on_tasks']).issubset(completed)),
+            None,
+        )
+        if ready is None:
+            raise ValueError('Command plan contains a dependency cycle.')
+        ordered.append(ready)
+        completed.add(ready['task_id'])
+        remaining.remove(ready)
+    return ordered
 
 
 def _required_command_objectives(text: str) -> list[dict[str, Any]]:
     """Extract only explicit, supported operations; this is not an LLM-generated checklist."""
     low = text.casefold()
-    if re.search(r'\bbank verification\b|\bverify\b[^.!?]{0,100}\bwith\s+(?:the\s+)?bank\b|\bconfirm\b[^.!?]{0,100}\bwith\s+(?:the\s+)?bank\b', low):
+    if re.search(
+        r'\b(?:real|external|actual)\s+bank\b|\bcontact\s+(?:the\s+)?bank\b|'
+        r'\bconfirm\b[^.!?]{0,100}\bwith\s+(?:the\s+)?(?:real|external)\s+bank\b',
+        low,
+    ):
         raise InvalidStateTransition(
-            'This Command Center cannot perform external bank verification. No bank was contacted.'
+            'Only the configured demo bank gateway is available; real bank verification is not supported.'
         )
+    verification_status_query = bool(re.search(
+        r'\b(?:verification status|verification level|recorded verification|'
+        r'(?:verify|check|show|report).{0,40}\b(?:status|level|evidence)\b|'
+        r'(?:check|show|report).{0,40}\bverified\b)',
+        low,
+    ))
+    fresh_verification_request = bool(re.search(
+        r'\b(?:verify|re-?verify|recheck|run verification|start verification)\b', low
+    )) and not re.search(
+        r'\bverify\s+(?:the\s+)?(?:status|level)\b|'
+        r'\b(?:check|show|report).{0,40}\b(?:verification status|verification level|verified)\b',
+        low,
+    )
 
     objectives: list[dict[str, Any]] = []
+    if fresh_verification_request:
+        verification_objective: dict[str, Any] = {
+            'key': 'fresh_verification_run',
+            'required_tools': ['recheck_document'],
+        }
+        quantity = re.search(
+            r'\b(?:last|latest|newest|most recent|recent)\s+(\d{1,2})\b', low
+        )
+        if quantity:
+            verification_objective['required_args'] = {'limit': int(quantity.group(1))}
+        objectives.append(verification_objective)
     if re.search(r'\b(?:how many|count|total|number of)\b.*\b(?:fdr|fixed deposit|record|case)', low):
         objectives.append({'key': 'authorized_record_count', 'required_tools': ['count_fdrs']})
-    if re.search(r'\b(?:latest|newest|most recent|recent|last)\b.*\b(?:fdr|fixed deposit|record)', low):
+    if re.search(r'\b(?:latest|newest|most recent(?:ly)?|recent(?:ly)?|last)\b.*\b(?:fdr|fixed deposit|record)', low):
         objectives.append({
             'key': 'recent_records',
             'required_tools': ['list_recent_fdrs'],
             'required_args': {'state': 'submitted'} if re.search(r'\bsubmitted\b', low) else {},
+        })
+    if verification_status_query:
+        objectives.append({
+            'key': 'recorded_verification_status',
+            'required_tools': ['list_recent_fdrs', 'get_fdr_details'],
         })
     if re.search(r'\b(?:reminder|reminders)\b', low):
         if re.search(r'\b(?:send|dispatch|email)\b', low):
@@ -176,14 +268,26 @@ def _required_command_objectives(text: str) -> list[dict[str, Any]]:
                 'get_fdr_details',
             ],
         })
-    if re.search(r'\b(?:matur\w*|expir\w*)\b', low) and re.search(
-        r'\b(?:find|show|list|search|identify|analy[sz]e|which|within|next)\b', low
-    ):
+    maturity_filter_requested = (
+        re.search(r'\b(?:matur\w*|expir\w*)\b', low)
+        and re.search(
+            r'\b(?:within|next|soon|upcoming|approaching|near|in\s+\d+\s+days?|'
+            r'maturity window|expir(?:y|ies|ed))\b',
+            low,
+        )
+        and re.search(r'\b(?:find|show|list|search|identify|analy[sz]e|which)\b', low)
+    )
+    if maturity_filter_requested:
         objectives.append({
             'key': 'maturity_search',
             'required_tools': ['find_fdrs', 'analyze_maturing_discrepancies'],
         })
-    if re.search(r'\bFDR[-_ ]?[A-Za-z0-9-]+\b', text, re.I) and re.search(
+    fdr_reference = re.search(r'\bFDR[-_ ]?([A-Za-z0-9-]+)\b', text, re.I)
+    generic_fdr_labels = {'s', 'record', 'records', 'details', 'detail', 'number', 'receipt'}
+    has_specific_fdr_reference = bool(
+        fdr_reference and fdr_reference.group(1).casefold() not in generic_fdr_labels
+    )
+    if has_specific_fdr_reference and re.search(
         r'\b(?:details?|status|explain|why|compare|verification)\b', low
     ):
         objectives.append({'key': 'authorized_case_details', 'required_tools': ['get_fdr_details', 'explain_case_status']})
@@ -264,6 +368,69 @@ def _evaluate_objective_coverage(plan: dict, completed_steps: list[dict], termin
     return updated
 
 
+def _evaluate_goal_completion(plan: dict, task_steps: list[dict], terminal: str) -> dict:
+    """Persist an evidence summary for the original plan, not merely the last tool result."""
+    updated = dict(plan or {})
+    actions = updated.get('actions') or []
+    result_by_task = {
+        (step.get('task_id') or f"task-{step.get('step')}"): step
+        for step in task_steps
+    }
+    evidence = []
+    for index, action in enumerate(actions, 1):
+        task_id = action.get('task_id', f'task-{index}')
+        result = result_by_task.get(task_id, {})
+        step_result = result.get('result')
+        result_data = step_result.get('data', {}) if isinstance(step_result, dict) else {}
+        record_collection = next(
+            (result_data.get(key) for key in ('records', 'results', 'targets')
+             if isinstance(result_data, dict) and isinstance(result_data.get(key), list)),
+            None,
+        )
+        returned_count = (
+            len(record_collection) if record_collection is not None
+            else next(
+                (result_data[key] for key in ('total_fdrs', 'found', 'count')
+                 if isinstance(result_data, dict) and isinstance(result_data.get(key), int)),
+                None,
+            )
+        )
+        evidence.append({
+            'task_id': task_id,
+            'tool': action.get('tool'),
+            'status': result.get('status', 'pending'),
+            'has_result': result.get('status') == 'succeeded' and result.get('result') is not None,
+            'target_count': len(action.get('resolved_targets') or []),
+            'result_record_count': returned_count,
+        })
+
+    if terminal == 'cancelled':
+        status = 'cancelled'
+    elif terminal == 'awaiting_approval':
+        status = 'awaiting_approval'
+    elif terminal == 'blocked' or any(item['status'] == 'blocked' for item in evidence):
+        status = 'blocked'
+    elif terminal == 'failed':
+        status = 'failed'
+    elif evidence and all(item['status'] == 'succeeded' and item['has_result'] for item in evidence):
+        objectives = updated.get('objective_coverage') or []
+        status = (
+            'completed' if all(item.get('status') == 'succeeded' for item in objectives)
+            else 'partially_completed'
+        )
+    elif any(item['status'] == 'succeeded' for item in evidence):
+        status = 'partially_completed'
+    else:
+        status = 'failed'
+    updated['goal_evaluation'] = {
+        'status': status,
+        'required_task_count': len(actions),
+        'completed_task_count': sum(item['status'] == 'succeeded' and item['has_result'] for item in evidence),
+        'evidence': evidence,
+    }
+    return updated
+
+
 def _contains_truncation(value: Any) -> bool:
     if isinstance(value, dict):
         if value.get('truncated') is True:
@@ -274,27 +441,49 @@ def _contains_truncation(value: Any) -> bool:
     return False
 
 
-def _validate_offline_intent(text: str) -> CommandIntentModel:
-    """Normalize deterministic parser output through the same validated intent path."""
-    return _parse_llm_intent(json.dumps(_parse_offline(text)))
+def _validate_offline_intent(text: str, actor_role: str | None = None):
+    """Normalize deterministic single or composed requests through allowlist validation."""
+    parsed = _parse_offline(text)
+    if 'actions' in parsed:
+        return _parse_llm_actions(json.dumps(parsed), actor_role)
+    return _parse_llm_intent(json.dumps(parsed))
 
 
 def _registered_tool_catalog(actor_role: str | None) -> list[dict]:
-    """Expose only currently registered tools permitted to the trusted server-side role."""
-    catalog=[]
-    for intent,tool_name in sorted(INTENT_TO_TOOL.items()):
-        if not intent.isupper() or tool_name not in TOOLS:continue
-        tool=TOOLS[tool_name]
+    """Expose registry capabilities directly, not only tools with legacy intent aliases."""
+    validate_tool_registry()
+    catalog = []
+    for tool_name, tool in sorted(TOOLS.items()):
         if actor_role and (actor_role not in tool.required_roles or
                 (actor_role==Role.ADMIN.value and tool.tool_type!='read')):
             continue
-        catalog.append({'intent':intent.lower(),'tool':tool.name,'kind':tool.tool_type,
+        legacy_intent = next(
+            (key.lower() for key, registered in sorted(INTENT_TO_TOOL.items())
+             if key.isupper() and registered == tool_name),
+            tool_name,
+        )
+        catalog.append({
+            'intent': legacy_intent,
+            'tool': tool.name,
+            'description': tool.description,
+            'category': tool.category,
+            'kind': tool.tool_type,
             'argument_schema':tool.args_model.model_json_schema(),
-            'confirmation_required':tool.tool_type!='read'})
+            'output_schema': tool.output_schema,
+            'required_roles': sorted(tool.required_roles),
+            'risk_class': tool.risk_class,
+            'prerequisites': list(tool.prerequisites),
+            'side_effect_class': tool.side_effect_class,
+            'approval_policy': tool.approval_policy,
+            'confirmation_required': tool.approval_policy != 'never',
+            'timeout_seconds': tool.timeout_seconds,
+            'retry_policy': tool.retry_policy,
+            'idempotent': tool.idempotent,
+        })
     return catalog
 
 
-def _parse_offline(text: str) -> dict:
+def _parse_offline_single(text: str) -> dict:
     """Deterministic offline NLP classifier supporting Step 9.2 & 9.3 intents."""
     raw = text.strip()
     low = raw.casefold()
@@ -315,26 +504,61 @@ def _parse_offline(text: str) -> dict:
         raw,
         flags=re.IGNORECASE,
     ).casefold()
-    if re.search(r'\b(last|latest|newest|recent|most recent)\b', count_text) and re.search(
-            r'\b(fdrs?|fixed deposits?|records?)\b', count_text):
-        quantities = {
-            'one': 1, 'two': 2, 'three': 3, 'four': 4, 'five': 5,
-            'six': 6, 'seven': 7, 'eight': 8, 'nine': 9, 'ten': 10,
-        }
-        match = re.search(
-            r'\b(?:last|latest|newest|recent|most recent)\s+(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\b',
-            count_text,
-        )
-        limit = int(match.group(1)) if match and match.group(1).isdigit() else (
-            quantities.get(match.group(1), 5) if match else 5
-        )
+    recent_terms = r'(?:last|latest|newest|most recent(?:ly)?|recent(?:ly)?)'
+    count_terms = r'\b(?:how many|total|count|number of)\b'
+    records = r'\b(?:fdrs?|fixed deposits?|records?|cases?)\b'
+    has_recent_request = bool(re.search(rf'\b{recent_terms}\b', count_text)
+        and re.search(records, count_text))
+    has_count_request = bool(re.search(count_terms, count_text) and re.search(records, count_text))
+    recent_quantity = re.search(
+        r'\b(?:(?:last|latest|newest|most recent(?:ly)?|recent(?:ly)?)(?:\s+created)?\s+'
+        r'(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)|'
+        r'(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\s+'
+        r'(?:most recent(?:ly)?|recent(?:ly)?|latest|newest|last))\b',
+        count_text,
+    )
+    quantity_words = {
+        'one': 1, 'two': 2, 'three': 3, 'four': 4, 'five': 5,
+        'six': 6, 'seven': 7, 'eight': 8, 'nine': 9, 'ten': 10,
+    }
+    raw_limit = next((value for value in recent_quantity.groups() if value), None) if recent_quantity else None
+    limit = int(raw_limit) if raw_limit and raw_limit.isdigit() else quantity_words.get(raw_limit, 5)
+
+    if has_recent_request and has_count_request:
+        if not 1 <= limit <= 50:
+            raise InvalidStateTransition('Recent FDR limit must be between 1 and 50.')
+        list_args = {'limit': limit}
+        if re.search(r'\bsubmitted\b', count_text):
+            list_args['state'] = 'submitted'
+        return {'actions': [
+            {'tool': 'count_fdrs', 'args': {}},
+            {'tool': 'list_recent_fdrs', 'args': list_args},
+        ], 'confidence': 1.0}
+
+    fresh_verification_request = bool(re.search(
+        r'\b(?:verify|re-?verify|recheck|run verification|start verification)\b', low
+    )) and not re.search(
+        r'\bverify\s+(?:the\s+)?(?:status|level)\b|'
+        r'\b(?:check|show|report).{0,40}\b(?:verification status|verification level|verified)\b',
+        low,
+    )
+    if fresh_verification_request and has_recent_request:
+        if not 1 <= limit <= 20:
+            raise InvalidStateTransition('A fresh verification run supports 1 to 20 recent FDRs.')
+        return {'actions': [
+            {'tool': 'recheck_document', 'args': {'limit': limit}},
+            {'tool': 'list_recent_fdrs', 'args': {'limit': limit}},
+        ], 'confidence': 1.0}
+
+    if has_recent_request:
+        if not 1 <= limit <= 50:
+            raise InvalidStateTransition('Recent FDR limit must be between 1 and 50.')
         args = {'limit': limit}
         if re.search(r'\bsubmitted\b', count_text):
             args['state'] = 'submitted'
         return {'intent': 'LIST_RECENT_FDRS', 'args': args}
 
-    if re.search(r'\b(how many|total|count|number of)\b', count_text) and re.search(
-            r'\b(fdrs?|fixed deposits?|records?|cases?)\b', count_text):
+    if has_count_request:
         return {'intent': 'COUNT_FDRS', 'args': {}}
 
     if re.search(r'\bmatur',low) and re.search(r'\b(discrepanc|mismatch|inconsisten)',low):
@@ -416,7 +640,9 @@ def _parse_offline(text: str) -> dict:
         return {'intent': 'RESUME_CASE', 'args': {'fdr_ref': ref}}
     if 'retry' in low and 'node' in low:
         return {'intent': 'RETRY_NODE', 'args': {'fdr_ref': ref}}
-    if ('recheck' in low or 're-run' in low or 'rerun' in low) and ('document' in low or 'verification' in low or 'fdr' in low):
+    if re.search(r'\b(verify|re-?verify|recheck|re-run|rerun)\b', low) and (
+        'document' in low or 'verification' in low or 'fdr' in low
+    ):
         return {'intent': 'RECHECK_DOCUMENT', 'args': {'fdr_ref': ref}}
     if re.search(r'\b(what|which|show|tell|explain|check|look|give|provide|details?|information|info|status|when|how|compare|difference|mismatch|verified|verification|bank|matur|due|amount|genuine|authentic|scan|document|record|summari[sz]e|summary|describe|overview|discrepanc|missing)\b', low):
         return {'intent': 'GET_FDR_DETAILS', 'args': {'fdr_ref': ref}}
@@ -424,18 +650,72 @@ def _parse_offline(text: str) -> dict:
     raise InvalidStateTransition('This command is not in the supported allowlist. No action was performed.')
 
 
+def _parse_offline(text: str) -> dict:
+    """Compose explicitly separated supported operations into ordered tool actions."""
+    try:
+        whole_request = _parse_offline_single(text)
+        if 'actions' in whole_request:
+            return whole_request
+    except InvalidStateTransition:
+        pass
+
+    separators = list(re.finditer(r'\s*(?:;|\bthen\b|\band\b)\s*', text, re.I))
+    if not separators:
+        return _parse_offline_single(text)
+
+    action_words = re.compile(
+        r'\b(?:count|show|find|list|search|identify|analy[sz]e|review|check|'
+        r'get|retrieve|prepare|draft|create|summari[sz]e|explain|compare|'
+        r'pause|resume|retry|recheck|escalate|verify)\b',
+        re.I,
+    )
+    boundaries = [
+        separator for separator in separators
+        if action_words.search(text[:separator.start()])
+        and action_words.search(text[separator.end():])
+    ]
+    if not boundaries:
+        return _parse_offline_single(text)
+
+    fragments = []
+    start = 0
+    for boundary in boundaries:
+        fragments.append(text[start:boundary.start()].strip(' ,.;'))
+        start = boundary.end()
+    fragments.append(text[start:].strip(' ,.;'))
+    if any(not fragment for fragment in fragments):
+        return _parse_offline_single(text)
+
+    actions = []
+    for fragment in fragments:
+        parsed = _parse_offline_single(fragment)
+        if 'actions' in parsed:
+            actions.extend(parsed['actions'])
+            continue
+        tool_name = INTENT_TO_TOOL.get(str(parsed.get('intent', '')).casefold())
+        if not tool_name:
+            raise InvalidStateTransition(
+                'Every operation in a multi-part command must map to a registered tool. '
+                'No unsupported operation was silently skipped.'
+            )
+        actions.append({'tool': tool_name, 'args': parsed.get('args', {})})
+    if not 1 <= len(actions) <= 5:
+        raise InvalidStateTransition('A command can contain between one and five supported tasks.')
+    return {'actions': actions, 'confidence': 1.0}
+
+
 async def _interpret_text(text: str, conversation: list[dict] | None = None,
-                          actor_role: str | None = None) -> tuple[CommandIntentModel, str]:
+                          actor_role: str | None = None):
     """LLM or deterministic JSON intent parser with strict schema and prompt-injection guardrails."""
     settings = get_settings()
     if not settings.command_llm_enabled:
-        return _validate_offline_intent(text), 'deterministic-allowlist-v1'
+        return _validate_offline_intent(text, actor_role), 'deterministic-allowlist-v1'
 
     from app.services.llm_service import command_llm_providers, request_command_llm
     providers = command_llm_providers(settings)
     if not providers:
         logger.info('Command LLM is enabled but not configured; using deterministic interpreter.')
-        return _validate_offline_intent(text), 'deterministic-allowlist-v1'
+        return _validate_offline_intent(text, actor_role), 'deterministic-allowlist-v1'
 
     schema = CommandIntentModel.model_json_schema()
     schema_text = json.dumps(schema, separators=(',', ':'))
@@ -453,12 +733,15 @@ async def _interpret_text(text: str, conversation: list[dict] | None = None,
                     f"{schema_text}\n"
                     "These are the registered tools currently available to this authenticated role; do not invent tools:\n"
                     f"{tool_catalog}\n"
-                    "For a request that needs multiple operations, return {\"actions\":[{\"tool\":\"registered_tool_name\","
-                    "\"args\":{},\"depends_on\":1},...],\"confidence\":0.0}. Use at most five actions, in execution order. "
+                    "For a request that needs multiple operations, return {\"actions\":[{\"task_id\":\"task-a\","
+                    "\"tool\":\"registered_tool_name\",\"args\":{},\"depends_on_tasks\":[\"task-b\"]},...],"
+                    "\"confidence\":0.0}. Use at most five actions. "
                     "Each action must be from the tool catalog and use only its typed arguments. "
                     "Do not repeat an operation or add a step that is not needed for the user's request.\n"
-                    "Only use depends_on for the supported find_fdrs -> prepare_reminders sequence, when the reminder "
-                    "targets must be exactly the FDRs returned by the first step. Omit depends_on for independent actions.\n"
+                    "Use depends_on_tasks only for true prerequisites, and use only task IDs declared in this plan. "
+                    "Independent read-only tasks should have no dependency. Cycles and unknown task IDs are invalid. "
+                    "The legacy numeric depends_on field is supported only for find_fdrs -> prepare_reminders, "
+                    "when reminder targets must be exactly the FDRs returned by the search.\n"
                     "Use only an intent and arguments allowed by the schema. For find_maturing use args.days "
                     "as an integer. Never invent an intent or FDR reference.\n"
                     "For read-only questions about one FDR's stored details, verification observations, "
@@ -469,6 +752,12 @@ async def _interpret_text(text: str, conversation: list[dict] | None = None,
                     "For requests asking to summarize or list the last/latest/recent FDR records, use "
                     "list_recent_fdrs with args.limit from the request (default 5 if omitted); include "
                     "args.state when a specific status such as submitted is required.\n"
+                    "For an explicit request to run, re-run, or verify an FDR, use the confirmed "
+                    "recheck_document tool. For latest/recent targets set args.limit (1-20); for a "
+                    "specific target use args.fdr_ref. This starts an asynchronous OCR/validation workflow "
+                    "that may consult only the configured demo bank gateway. Do not claim the run has finished, "
+                    "that a real bank was contacted, or that a queued run proves authenticity. If the user also "
+                    "asks to review/list those recent records, include list_recent_fdrs as a separate task.\n"
                     "For aggregate analysis of records nearing maturity and their unresolved observations, use "
                     "analyze_maturing_discrepancies with args.days and args.limit; the backend computes results "
                     "from authorized FDR and discrepancy rows.\n"
@@ -506,7 +795,7 @@ async def _interpret_text(text: str, conversation: list[dict] | None = None,
         return parsed, f'llm-structured-{provider}'
     logger.warning('All configured command LLM providers failed validation; using allowlist parser (%s).',
                    error[1] if error else 'not-configured')
-    return _validate_offline_intent(text), 'deterministic-allowlist-v1'
+    return _validate_offline_intent(text, actor_role), 'deterministic-allowlist-v1'
 
 
 async def _validate_state_snapshot(session: AsyncSession, actor: User, plan: dict) -> None:
@@ -658,6 +947,40 @@ async def interpret(session: AsyncSession, actor: User, text: str, idempotency_k
             return None,{'mode':'chat','reply':reply,'interpreter':chat_interpreter,
                 'conversation_id':conversation_id,'message_id':chat_row.id}
     requested_actions = parsed_model if isinstance(parsed_model, list) else [parsed_model.model_dump()]
+    objective_keys = {item['key'] for item in required_objectives}
+    if {'authorized_record_count', 'recent_records'}.issubset(objective_keys):
+        planned_tools = {
+            action.get('tool') or INTENT_TO_TOOL.get(str(action.get('intent', '')).lower())
+            for action in requested_actions
+        }
+        if not {'count_fdrs', 'list_recent_fdrs'}.issubset(planned_tools):
+            # These two independent read tools have a deterministic, fully typed
+            # fallback. Do not reject a clear request merely because an LLM omitted
+            # one half of the requested count-and-list operation.
+            deterministic_actions = _validate_offline_intent(planning_text, actor.role)
+            if isinstance(deterministic_actions, list) and {
+                action['tool'] for action in deterministic_actions
+            } == {'count_fdrs', 'list_recent_fdrs'}:
+                parsed_model = deterministic_actions
+                requested_actions = deterministic_actions
+                interpreter = 'deterministic-composed-count-and-recent-v1'
+    if 'fresh_verification_run' in objective_keys:
+        planned_tools = {
+            action.get('tool') or INTENT_TO_TOOL.get(str(action.get('intent', '')).lower())
+            for action in requested_actions
+        }
+        required_verification_tools = {
+            tool_name for objective in required_objectives
+            for tool_name in objective['required_tools']
+        }
+        if not required_verification_tools.issubset(planned_tools):
+            deterministic_actions = _validate_offline_intent(planning_text, actor.role)
+            if isinstance(deterministic_actions, list):
+                deterministic_tools = {action['tool'] for action in deterministic_actions}
+                if required_verification_tools.issubset(deterministic_tools):
+                    parsed_model = deterministic_actions
+                    requested_actions = deterministic_actions
+                    interpreter = 'deterministic-composed-verification-v1'
     steps = []
     action_plans = []
     all_targets = []
@@ -689,6 +1012,10 @@ async def interpret(session: AsyncSession, actor: User, text: str, idempotency_k
                 )
             target_ids = [target['fdr_id'] for target in prior['resolved_targets'] if target.get('fdr_id')]
             typed_args = tool.args_model.model_validate({**typed_args.model_dump(), 'fdr_ids': target_ids})
+        task_id = parsed.get('task_id', f'task-{step_no}')
+        dependencies = list(parsed.get('depends_on_tasks') or [])
+        if dependency is not None:
+            dependencies.append(action_plans[dependency - 1]['task_id'])
         preview_res = await tool.preview(session, actor, typed_args)
         targets = preview_res.get('targets', [])
         snapshot = preview_res.get('snapshot', [])
@@ -696,12 +1023,23 @@ async def interpret(session: AsyncSession, actor: User, text: str, idempotency_k
         warnings = preview_res.get('warnings', [])
         needs_confirmation = tool.confirmation_check(typed_args.model_dump(), targets)
         steps.append({
-            'step': step_no, 'tool': tool_name, 'resolved_targets': targets,
+            'step': step_no, 'task_id': task_id, 'depends_on_tasks': dependencies,
+            'tool': tool_name, 'status': 'pending', 'resolved_targets': targets,
+            'risk_class': tool.risk_class, 'timeout_seconds': tool.timeout_seconds,
             'effect_summary': effect_summary, 'requires_confirmation': needs_confirmation,
         })
         action_plans.append({
-            'step': step_no, 'intent': canonical_intent, 'tool': tool_name,
+            'step': step_no, 'task_id': task_id, 'depends_on_tasks': dependencies,
+            'intent': canonical_intent, 'tool': tool_name,
             'args': typed_args.model_dump(exclude_none=True), 'resolved_targets': targets,
+            'objective': tool.description,
+            'expected_output_schema': tool.output_schema,
+            'risk_class': tool.risk_class,
+            'timeout_seconds': tool.timeout_seconds,
+            'retry_policy': tool.retry_policy,
+            'idempotent': tool.idempotent,
+            'approval_policy': tool.approval_policy,
+            'execution_priority': step_no,
             'depends_on': dependency,
             'result_metadata': preview_res.get('result_metadata', {}),
             'state_snapshot': snapshot, 'warnings': warnings,
@@ -909,6 +1247,8 @@ async def execute(session: AsyncSession, command_id: int) -> None:
         command.result_summary=message
         command.interpreted_plan = _evaluate_objective_coverage(
             command.interpreted_plan or {}, command.steps or [], 'failed')
+        command.interpreted_plan = _evaluate_goal_completion(
+            command.interpreted_plan or {}, command.steps or [], 'failed')
         await record(session,actor.id if actor else None,'command',command.id,event_type,'',
             {'status':[previous_status,'failed'],'error':[None,message]},actor_type='system')
         await bus.broadcast(f"command:{command.id}","command.progress",{
@@ -946,6 +1286,41 @@ async def execute(session: AsyncSession, command_id: int) -> None:
                 'COMMAND_AUTHORIZATION_CHANGED')
             return
         tools.append(tool)
+    persisted_steps = list(command.steps or [])
+    persisted_by_step = {
+        item.get('step'): item for item in persisted_steps if item.get('step') is not None
+    }
+    uncertain_mutation = next(
+        (
+            item for item in persisted_steps
+            if item.get('status') == 'running'
+            and 1 <= (item.get('step') or 0) <= len(tools)
+            and tools[item['step'] - 1].tool_type != 'read'
+        ),
+        None,
+    )
+    if previous_status == 'running' and uncertain_mutation:
+        uncertain_mutation['status'] = 'blocked'
+        uncertain_mutation['error'] = (
+            'The worker stopped during a state-changing operation; its outcome requires official review '
+            'before retrying to avoid duplicate changes.'
+        )
+        command.steps = persisted_steps
+        command.status = 'blocked'
+        command.worker_lease_until = None
+        command.result_summary = (
+            'Execution paused because a state-changing step was interrupted and its outcome is uncertain. '
+            'An authorized official must review it before retrying.'
+        )
+        await record(session, actor.id, 'command', command.id, 'COMMAND_RECOVERY_BLOCKED', '',
+            {'status': [previous_status, 'blocked'], 'step': [None, uncertain_mutation.get('step')]},
+            actor_type='system')
+        await session.commit()
+        await bus.broadcast(f"command:{command.id}", "command.progress", {
+            'status': 'blocked', 'steps': command.steps, 'result_summary': command.result_summary,
+            'updated_at': datetime.now(timezone.utc).isoformat(),
+        })
+        return
     tool_name = planned_actions[0]['tool']
     if actor.role == Role.INSTITUTION.value:
         from app.models.institution import Institution
@@ -964,11 +1339,25 @@ async def execute(session: AsyncSession, command_id: int) -> None:
 
     # Verify no drift before starting
     try:
-        await _validate_state_snapshot(session, actor, plan)
+        validation_plan = plan
+        if previous_status == 'running' and persisted_steps:
+            unfinished = [
+                action for index, action in enumerate(planned_actions, 1)
+                if persisted_by_step.get(action.get('step', index), {}).get('status') != 'succeeded'
+            ]
+            action_snapshots = [
+                snapshot for action in unfinished
+                for snapshot in action.get('state_snapshot', [])
+            ]
+            if any('state_snapshot' in action for action in planned_actions):
+                validation_plan = {**plan, 'state_snapshot': action_snapshots}
+        await _validate_state_snapshot(session, actor, validation_plan)
     except InvalidStateTransition as exc:
         command.status = 'failed'
         command.worker_lease_until = None
         command.interpreted_plan = _evaluate_objective_coverage(
+            command.interpreted_plan or {}, command.steps or [], 'failed')
+        command.interpreted_plan = _evaluate_goal_completion(
             command.interpreted_plan or {}, command.steps or [], 'failed')
         command.result_summary = str(exc)
         await record(session, actor.id, 'command', command.id, 'COMMAND_PLAN_STALE', '',
@@ -980,8 +1369,31 @@ async def execute(session: AsyncSession, command_id: int) -> None:
         return
 
     # Broadcast initial running state
+    execution_steps = []
+    for index, action in enumerate(planned_actions, 1):
+        saved = persisted_by_step.get(action.get('step', index))
+        if saved and saved.get('status') == 'running':
+            saved = {**saved, 'status': 'pending'}
+        execution_steps.append(saved or {
+            'step': action.get('step', index),
+            'task_id': action.get('task_id', f'task-{index}'),
+            'depends_on_tasks': action.get('depends_on_tasks', []),
+            'tool': action.get('tool'),
+            'status': 'pending',
+        })
+    command.steps = execution_steps
+    await session.commit()
+    resumed_completed = sum(step['status'] == 'succeeded' for step in execution_steps)
+    resumed_running = sum(step['status'] == 'running' for step in execution_steps)
+    resumed_pending = sum(step['status'] == 'pending' for step in execution_steps)
     await bus.broadcast(f"command:{command.id}", "command.progress", {
-        'status': 'running', 'steps': command.steps, 'result_summary': 'Execution started in background.',
+        'status': 'running', 'steps': command.steps,
+        'task_counts': {'total': len(execution_steps), 'completed': resumed_completed,
+                        'running': resumed_running, 'pending': resumed_pending,
+                        'failed': sum(step['status'] == 'failed' for step in execution_steps),
+                        'blocked': sum(step['status'] == 'blocked' for step in execution_steps)},
+        'progress_percentage': min(99, round(resumed_completed / len(execution_steps) * 100)),
+        'result_summary': 'Execution started in background.',
         'updated_at': datetime.now(timezone.utc).isoformat()
     })
 
@@ -994,83 +1406,465 @@ async def execute(session: AsyncSession, command_id: int) -> None:
             raise InvalidStateTransition('Command was cancelled by user; stopping before next step.')
         await bus.broadcast(f"command:{command.id}", "command.progress", {
             'status': 'running',
+            'steps': command.steps,
             'current_step': f'Running step {current_step_number} of {len(tools)}',
+            'progress_percentage': min(
+                99,
+                round(sum(step.get('status') == 'succeeded' for step in execution_steps)
+                      / len(execution_steps) * 100),
+            ),
+            'task_counts': {
+                'total': len(execution_steps),
+                'completed': sum(step.get('status') == 'succeeded' for step in execution_steps),
+                'running': sum(step.get('status') == 'running' for step in execution_steps),
+                'pending': sum(step.get('status') == 'pending' for step in execution_steps),
+                'failed': sum(step.get('status') == 'failed' for step in execution_steps),
+                'blocked': sum(step.get('status') == 'blocked' for step in execution_steps),
+            },
             'updated_at': datetime.now(timezone.utc).isoformat()
         })
 
     try:
         from app.services.llm_service import grounded_fallback
-        executed_steps = []
-        result_text = []
-        for index, (action, tool) in enumerate(zip(planned_actions, tools), 1):
-            current_step_number = index
-            await progress_callback(f"Executing {tool.name} ({index}/{len(tools)})",
-                {})
-            typed_args = tool.args_model.model_validate(action.get('args', {}))
-            action_plan = {**action, '_command_id': command.id}
-            dependency = action.get('depends_on')
-            if dependency is not None:
-                action_plan['_dependency_result'] = executed_steps[dependency - 1]['result']
-            result = await tool.execute(session, actor, typed_args, action_plan, progress_callback)
-            if tool.tool_type == 'read':
-                fallback_answer = grounded_fallback(tool.name, result)
-                if len(tools) == 1:
-                    from app.services.llm_service import generate_grounded_reply_with_source
-                    conversation = await _conversation_context(session, actor, plan.get('conversation_id'),
-                        exclude_command_id=command.id)
-                    answer, answer_source = await generate_grounded_reply_with_source(
-                        command.raw_command, tool.name, result, fallback_answer, conversation,
-                    )
-                else:
-                    answer, answer_source = fallback_answer, 'deterministic-grounded-fallback'
-                step_result = {'answer': answer, 'answer_source': answer_source, 'data': result}
-                result_text.append(answer if len(tools) == 1
-                    else f"Step {index} ({tool.name}): {answer}")
-            else:
-                step_result = result
-                summary = grounded_fallback(tool.name, result)
-                result_text.append(summary if len(tools) == 1 else f"Step {index}: {summary}")
-            executed_steps.append({
-                'step': index, 'tool': tool.name, 'status': 'succeeded', 'result': step_result,
-            })
-            command.steps = list(executed_steps)
-            command.worker_lease_until = datetime.now(timezone.utc) + timedelta(minutes=10)
-            await record(session, actor.id, 'command', command.id, 'COMMAND_STEP_SUCCEEDED', '',
-                {'step': [index - 1, index], 'tool': [None, tool.name]},
-                actor_type='system')
-            await session.commit()
+        executed_steps = [
+            dict(step) for step in execution_steps if step.get('status') == 'succeeded'
+        ]
+        result_text = [
+            (
+                step.get('result', {}).get('answer')
+                or grounded_fallback(step.get('tool', ''), step.get('result', {}).get('data', {}))
+            )
+            for step in executed_steps
+        ]
+        # DAG ready-queue scheduler (LangGraph-orchestrated loop):
+        # - dependency-ready read-only tasks run in parallel
+        # - state-changing tasks run sequentially and only when no read batch is ready
+        # - blocked/failed dependencies block only dependents
+        # - persisted successful steps are never rerun (recovery-safe)
+        # - progress is based on persisted actual task state (no fabricated %)
+        def _deps_for(action, index):
+            ids = list(action.get('depends_on_tasks') or [])
+            dep = action.get('depends_on')
+            if dep is not None and 1 <= dep <= len(execution_steps):
+                ids.append(execution_steps[dep - 1].get('task_id', f'task-{dep}'))
+            # dedupe preserving order
+            seen = set(); out = []
+            for x in ids:
+                if x not in seen:
+                    seen.add(x); out.append(x)
+            return out
+
+        def _step_by_task_id(task_id):
+            return next((s for s in execution_steps if s.get('task_id') == task_id), None)
+
+        def _refresh_blocked():
+            # Mark pending tasks whose dependencies are failed/blocked as blocked.
+            for idx, action in enumerate(planned_actions):
+                step = execution_steps[idx]
+                if step.get('status') != 'pending':
+                    continue
+                dep_steps = [_step_by_task_id(d) for d in _deps_for(action, idx)]
+                if any(ds is None or ds.get('status') in {'failed', 'blocked', 'cancelled'} for ds in dep_steps):
+                    missing_or_bad = [d for d, ds in zip(_deps_for(action, idx), dep_steps)
+                                      if ds is None or ds.get('status') in {'failed', 'blocked', 'cancelled'}]
+                    step.update({
+                        'status': 'blocked',
+                        'error': 'Not run because a required prerequisite did not complete.',
+                    })
+            return any(s.get('status') == 'blocked' for s in execution_steps)
+
+        def _ready_indices():
+            _refresh_blocked()
+            ready = []
+            for idx, action in enumerate(planned_actions):
+                step = execution_steps[idx]
+                if step.get('status') != 'pending':
+                    continue
+                dep_steps = [_step_by_task_id(d) for d in _deps_for(action, idx)]
+                if dep_steps and any(ds is None or ds.get('status') != 'succeeded' for ds in dep_steps):
+                    continue
+                # no deps or all succeeded
+                ready.append(idx)
+            return ready
+
+        def _task_counts():
+            return {
+                'total': len(execution_steps),
+                'completed': sum(s.get('status') == 'succeeded' for s in execution_steps),
+                'running': sum(s.get('status') == 'running' for s in execution_steps),
+                'pending': sum(s.get('status') == 'pending' for s in execution_steps),
+                'failed': sum(s.get('status') == 'failed' for s in execution_steps),
+                'blocked': sum(s.get('status') == 'blocked' for s in execution_steps),
+            }
+
+        def _progress_pct():
+            done = sum(s.get('status') == 'succeeded' for s in execution_steps)
+            return min(99, round(done / len(execution_steps) * 100)) if execution_steps else 100
+
+        async def _broadcast_progress(current_step_label: str):
             await bus.broadcast(f"command:{command.id}", "command.progress", {
-                'status': 'running', 'steps': command.steps,
-                'current_step': f"Completed step {index} of {len(tools)}",
-                'progress_percentage': min(99, round(index / len(tools) * 100)),
+                'status': 'running',
+                'steps': command.steps,
+                'current_step': current_step_label,
+                'progress_percentage': _progress_pct(),
+                'task_counts': _task_counts(),
                 'updated_at': datetime.now(timezone.utc).isoformat(),
             })
+        async def _execute_one(index: int, action: dict, tool: ToolDefinition):
+            """Execute a single task (read or mutating) with full state persistence/audit."""
+            nonlocal current_step_number
+            step_no = index + 1
+            task_id = action.get('task_id', f'task-{step_no}')
+            current_step_number = step_no
+            execution_steps[index]['status'] = 'running'
+            command.steps = [dict(step) for step in execution_steps]
+            command.worker_lease_until = datetime.now(timezone.utc) + timedelta(minutes=10)
+            await session.commit()
+            await _broadcast_progress(f"Executing {tool.name} ({step_no}/{len(tools)})")
+            try:
+                typed_args = tool.args_model.model_validate(action.get('args', {}))
+                action_plan = {**action, '_command_id': command.id}
+                dep_ids = _deps_for(action, index)
+                dep_steps = [_step_by_task_id(d) for d in dep_ids]
+                task_dependency_results = {
+                    dep_id: (ds.get('result') if ds else None)
+                    for dep_id, ds in zip(dep_ids, dep_steps)
+                }
+                if task_dependency_results:
+                    action_plan['_dependency_results'] = task_dependency_results
+                # legacy single dependency
+                dependency = action.get('depends_on')
+                if dependency is not None and 1 <= dependency <= len(execution_steps):
+                    action_plan['_dependency_result'] = execution_steps[dependency - 1].get('result')
+                result = await asyncio.wait_for(
+                    tool.execute(session, actor, typed_args, action_plan, progress_callback),
+                    timeout=tool.timeout_seconds,
+                )
+                result = validate_tool_output(tool, result)
+                if tool.tool_type == 'read':
+                    fallback_answer = grounded_fallback(tool.name, result)
+                    if len(tools) == 1:
+                        from app.services.llm_service import generate_grounded_reply_with_source
+                        conversation = await _conversation_context(session, actor, plan.get('conversation_id'),
+                            exclude_command_id=command.id)
+                        answer, answer_source = await generate_grounded_reply_with_source(
+                            command.raw_command, tool.name, result, fallback_answer, conversation,
+                        )
+                    else:
+                        answer, answer_source = fallback_answer, 'deterministic-grounded-fallback'
+                    step_result = {'answer': answer, 'answer_source': answer_source, 'data': result}
+                else:
+                    step_result = result
+                succeeded = {
+                    'step': step_no, 'task_id': task_id,
+                    'depends_on_tasks': action.get('depends_on_tasks', []),
+                    'tool': tool.name, 'status': 'succeeded', 'result': step_result,
+                }
+                executed_steps.append(succeeded)
+                execution_steps[index] = dict(succeeded)
+                command.steps = [dict(step) for step in execution_steps]
+                command.worker_lease_until = datetime.now(timezone.utc) + timedelta(minutes=10)
+                await record(session, actor.id, 'command', command.id, 'COMMAND_STEP_SUCCEEDED', '',
+                    {'step': [step_no - 1, step_no], 'tool': [None, tool.name]},
+                    actor_type='system')
+                await session.commit()
+                await _broadcast_progress(f"Completed step {step_no} of {len(tools)}")
+                return ('ok', index, None)
+            except Exception as exc:
+                needs_refresh = not session.is_active
+                if needs_refresh:
+                    await session.rollback()
+                persisted_status = await session.scalar(
+                    select(CommandExecution.status).where(CommandExecution.id == command_id)
+                )
+                if persisted_status == 'cancelled':
+                    raise InvalidStateTransition(
+                        'Command was cancelled by user; stopping before the next task.'
+                    ) from exc
+                logger.error(
+                    'Command task failed command=%s task=%s tool=%s',
+                    command_id, task_id, tool.name,
+                    exc_info=(type(exc), exc, exc.__traceback__),
+                )
+                execution_steps[index].update({
+                    'status': 'failed',
+                    'error': 'This operation could not be completed. Technical details are available to authorized support staff.',
+                })
+                if needs_refresh:
+                    command_refreshed = await session.get(CommandExecution, command_id)
+                    actor_refreshed = await session.get(User, actor.id)
+                    if command_refreshed is None:
+                        return ('missing', index, exc)
+                    # rebind local names used below
+                    # (command/actor are function-scope; update in place via mutable refs)
+                    command.steps = [dict(step) for step in execution_steps]
+                    command.worker_lease_until = datetime.now(timezone.utc) + timedelta(minutes=10)
+                    command_local = command_refreshed
+                    actor_local = actor_refreshed
+                else:
+                    command_local = command
+                    actor_local = actor
+                # persist failure on the active command row
+                command_local.steps = [dict(step) for step in execution_steps]
+                command_local.worker_lease_until = datetime.now(timezone.utc) + timedelta(minutes=10)
+                # ensure our working command reference reflects DB row
+                if command_local is not command:
+                    # copy key fields back; safest to reload reference
+                    pass
+                await record(session, actor_local.id, 'command', command_id, 'COMMAND_STEP_FAILED', '',
+                    {'step': [step_no - 1, step_no], 'tool': [None, tool.name]},
+                    actor_type='system')
+                await session.commit()
+                # sync in-memory command if we refreshed
+                if needs_refresh:
+                    refreshed = await session.get(CommandExecution, command_id)
+                    if refreshed:
+                        # keep using refreshed row going forward
+                        nonlocal_command_holder['cmd'] = refreshed
+                        nonlocal_command_holder['actor'] = actor_local
+                await _broadcast_progress(f"Failed step {step_no} of {len(tools)}")
+                return ('failed', index, exc)
+
+        # holder so refreshed command/actor can be rebound
+        nonlocal_command_holder = {'cmd': command, 'actor': actor}
+
+        async def select_ready(_command_id: int):
+            # Re-evaluate blocked deps against current persisted step states.
+            _refresh_blocked()
+            ready = _ready_indices()
+            ready_reads = [i for i in ready if tools[i].tool_type == 'read']
+            ready_mutations = [i for i in ready if tools[i].tool_type != 'read']
+            has_pending = any(s.get('status') in {'pending', 'running'} for s in execution_steps)
+            # persist any newly-blocked steps
+            command.steps = [dict(step) for step in execution_steps]
+            await session.commit()
+            return {
+                'has_ready_reads': bool(ready_reads),
+                'has_ready_mutation': bool(ready_mutations),
+                'ready_reads': ready_reads,
+                'ready_mutations': ready_mutations,
+                'has_pending': has_pending,
+            }
+
+        async def execute_read_batch(_command_id: int):
+            # Execute all currently ready read-only tasks in parallel.
+            info = await select_ready(_command_id)
+            indices = info['ready_reads']
+            if not indices:
+                return
+            if len(indices) == 1:
+                index = indices[0]
+                await _execute_one(index, planned_actions[index], tools[index])
+                return
+            # mark running
+            for i in indices:
+                execution_steps[i]['status'] = 'running'
+            command.steps = [dict(step) for step in execution_steps]
+            command.worker_lease_until = datetime.now(timezone.utc) + timedelta(minutes=10)
+            await session.commit()
+            await _broadcast_progress(f"Executing {len(indices)} independent read task(s)")
+            read_semaphore = asyncio.Semaphore(3)
+
+            async def run_one_read(i: int):
+                action, tool = planned_actions[i], tools[i]
+                step_no = i + 1
+                task_id = action.get('task_id', f'task-{step_no}')
+                typed_args = tool.args_model.model_validate(action.get('args', {}))
+                action_plan = {**action, '_command_id': command.id}
+                dep_ids = _deps_for(action, i)
+                dep_steps = [_step_by_task_id(d) for d in dep_ids]
+                task_dependency_results = {
+                    dep_id: (ds.get('result') if ds else None)
+                    for dep_id, ds in zip(dep_ids, dep_steps)
+                }
+                if task_dependency_results:
+                    action_plan['_dependency_results'] = task_dependency_results
+                dep = action.get('depends_on')
+                if dep is not None and 1 <= dep <= len(execution_steps):
+                    action_plan['_dependency_result'] = execution_steps[dep - 1].get('result')
+
+                async def no_op_progress(_s, _d):
+                    return None
+
+                async with read_semaphore:
+                    async with SessionLocal() as read_session:
+                        # Re-fetch actor is unnecessary: this step was authorized
+                        # in the coordinator session and actor data is immutable here.
+                        result = await asyncio.wait_for(
+                            tool.execute(read_session, actor, typed_args, action_plan, no_op_progress),
+                            timeout=tool.timeout_seconds,
+                        )
+                        result = validate_tool_output(tool, result)
+                fallback_answer = grounded_fallback(tool.name, result)
+                return i, {
+                    'step': step_no, 'task_id': task_id,
+                    'depends_on_tasks': action.get('depends_on_tasks', []),
+                    'tool': tool.name, 'status': 'succeeded',
+                    'result': {'answer': fallback_answer, 'answer_source': 'deterministic-grounded-fallback', 'data': result},
+                }, fallback_answer
+
+            results = await asyncio.gather(*(run_one_read(i) for i in indices), return_exceptions=True)
+            for r in results:
+                if isinstance(r, BaseException):
+                    # shouldn't happen per-task because we gather; but be safe
+                    logger.error('Read batch unexpected error command=%s', command.id, exc_info=(type(r), r, r.__traceback__))
+                    continue
+                if isinstance(r, tuple) and len(r) == 3 and isinstance(r[1], dict):
+                    i, succeeded, _answer = r
+                    executed_steps.append(succeeded)
+                    execution_steps[i] = dict(succeeded)
+                    await record(session, actor.id, 'command', command.id, 'COMMAND_STEP_SUCCEEDED', '',
+                        {'step': [i + 1, i + 1], 'tool': [None, succeeded['tool']]}, actor_type='system')
+                # Exception objects come through as results from gather when return_exceptions=True
+            # handle exceptions (they are BaseException instances in results)
+            for idx_r, r in enumerate(results):
+                if isinstance(r, BaseException):
+                    i = indices[idx_r]
+                    action, tool = planned_actions[i], tools[i]
+                    execution_steps[i].update({
+                        'status': 'failed',
+                        'error': 'This operation could not be completed. Technical details are available to authorized support staff.',
+                    })
+                    logger.error('Independent read task failed command=%s task=%s', command.id,
+                        action.get('task_id', f'task-{i+1}'), exc_info=(type(r), r, r.__traceback__))
+                    await record(session, actor.id, 'command', command.id, 'COMMAND_STEP_FAILED', '',
+                        {'step': [i, i + 1], 'tool': [None, tool.name]}, actor_type='system')
+            command.steps = [dict(step) for step in execution_steps]
+            command.worker_lease_until = datetime.now(timezone.utc) + timedelta(minutes=10)
+            await session.commit()
+            await _broadcast_progress(f"Completed read batch ({_task_counts()['completed']}/{len(tools)} done)")
+
+        async def execute_mutation_one(_command_id: int):
+            # Execute exactly one ready state-changing task (sequential, confirmed).
+            info = await select_ready(_command_id)
+            muts = info['ready_mutations']
+            if not muts:
+                # No mutation ready; if reads are ready let the graph loop handle it.
+                return
+            i = muts[0]  # deterministic: first ready in plan order
+            await _execute_one(i, planned_actions[i], tools[i])
+
+        async def finalize_command(_command_id: int):
+            # mark any remaining pending as blocked (shouldn't happen unless deps failed)
+            changed = False
+            for step in execution_steps:
+                if step.get('status') == 'pending':
+                    step.update({'status': 'blocked', 'error': 'Not run because execution could not continue.'})
+                    changed = True
+            if changed:
+                command.steps = [dict(step) for step in execution_steps]
+                await session.commit()
+            return command.status or 'running'
+
+        # Run the LangGraph-orchestrated scheduler loop.
+        from app.services.command_graph import run_command_graph
+
+        async def _select_ready(_cid):
+            info = await select_ready(_cid)
+            # also surface blocked steps that were just marked
+            return {
+                'has_ready_reads': info['has_ready_reads'],
+                'has_ready_mutation': info['has_ready_mutation'],
+                'has_pending': info['has_pending'],
+            }
+
+        async def _exec_reads(_cid):
+            await execute_read_batch(_cid)
+
+        async def _exec_mutation(_cid):
+            await execute_mutation_one(_cid)
+
+        async def _finalize(_cid):
+            return await finalize_command(_cid)
+
+        await run_command_graph(
+            command.id,
+            select_ready=_select_ready,
+            execute_read_batch=_exec_reads,
+            execute_mutation=_exec_mutation,
+            finalize=_finalize,
+            test_memory_checkpointer=session.get_bind().dialect.name == 'sqlite',
+        )
+
+        # Refresh command/actor in case of session refresh during failure
+        command = await session.get(CommandExecution, command_id) or command
+        actor = await session.get(User, command.user_id) or actor
+
+        result_text = []
+        for index, step in enumerate(execution_steps, 1):
+            step_label = f"Step {index} ({step.get('tool', 'operation')})"
+            if step.get('status') == 'succeeded':
+                step_result = step.get('result') or {}
+                summary = step_result.get('answer')
+                if not summary:
+                    summary = grounded_fallback(
+                        step.get('tool', ''),
+                        step_result.get('data', step_result),
+                    )
+                result_text.append(summary if len(tools) == 1 else f"{step_label}: {summary}")
+            elif step.get('status') == 'failed':
+                result_text.append(f"{step_label} could not be completed.")
+            elif step.get('status') in {'blocked', 'cancelled'}:
+                result_text.append(f"{step_label} was {step.get('status')}.")
         command.result_summary = '\n'.join(result_text)[:4000]
         command.worker_lease_until = None
+        task_failures = any(step['status'] in {'failed', 'blocked'} for step in execution_steps)
+        unfinished_tasks = any(step.get('status') != 'succeeded' for step in execution_steps)
+        execution_terminal = (
+            'partially_completed' if unfinished_tasks and executed_steps
+            else 'failed' if unfinished_tasks
+            else 'succeeded'
+        )
         command.interpreted_plan = _evaluate_objective_coverage(
-            command.interpreted_plan or {}, executed_steps, 'succeeded')
+            command.interpreted_plan or {}, executed_steps, execution_terminal)
         has_incomplete_objectives = any(
             objective.get('status') != 'succeeded'
             for objective in command.interpreted_plan.get('objective_coverage', [])
         )
-        command.status = 'partially_completed' if has_incomplete_objectives else 'succeeded'
+        command.status = (
+            'partially_completed' if (has_incomplete_objectives or unfinished_tasks) and executed_steps
+            else 'failed' if has_incomplete_objectives or unfinished_tasks
+            else 'partially_completed' if has_incomplete_objectives
+            else 'succeeded'
+        )
+        command.interpreted_plan = _evaluate_goal_completion(
+            command.interpreted_plan or {}, execution_steps, command.status)
         if has_incomplete_objectives:
             command.result_summary = (
                 command.result_summary
                 + '\nSome requested results were capped or remain incomplete. Narrow the request to continue.'
             )[:4000]
+        elif task_failures:
+            command.result_summary = (
+                command.result_summary
+                + '\nOne or more independent operations failed; successful results are shown above.'
+            )[:4000]
         command.updated_at = datetime.now(timezone.utc)
 
         await record(session, actor.id, 'command', command.id,
-                      'COMMAND_PARTIALLY_COMPLETED' if has_incomplete_objectives else 'COMMAND_SUCCEEDED', '',
+                      'COMMAND_PARTIALLY_COMPLETED' if command.status == 'partially_completed'
+                      else 'COMMAND_FAILED' if command.status == 'failed'
+                      else 'COMMAND_SUCCEEDED', '',
                       {'status': ['running', command.status], 'result_summary': [None, command.result_summary],
-                       'objective_coverage': [None, command.interpreted_plan.get('objective_coverage', [])]},
+                        'objective_coverage': [None, command.interpreted_plan.get('objective_coverage', [])],
+                        'goal_evaluation': [None, command.interpreted_plan.get('goal_evaluation', {})]},
                      actor_type='user')
         await session.commit()
 
         await bus.broadcast(f"command:{command.id}", "command.progress", {
             'status': command.status, 'steps': command.steps, 'result_summary': command.result_summary,
-            'progress_percentage': 99 if has_incomplete_objectives else 100,
+            'progress_percentage': 100 if command.status == 'succeeded' else min(
+                99, round(
+                    sum(step.get('status') == 'succeeded' for step in execution_steps)
+                    / len(execution_steps) * 100
+                )
+            ),
+            'task_counts': {'total': len(execution_steps),
+                            'completed': sum(step.get('status') == 'succeeded' for step in execution_steps),
+                            'running': sum(step.get('status') == 'running' for step in execution_steps),
+                            'pending': sum(step['status'] == 'pending' for step in execution_steps),
+                            'failed': sum(step['status'] == 'failed' for step in execution_steps),
+                            'blocked': sum(step['status'] == 'blocked' for step in execution_steps)},
             'updated_at': command.updated_at.isoformat()
         })
 
@@ -1085,15 +1879,21 @@ async def execute(session: AsyncSession, command_id: int) -> None:
             'blocked'
         )
         command.worker_lease_until = None
-        if was_cancelled and 'executed_steps' in locals() and len(executed_steps) < len(planned_actions):
-            action = planned_actions[len(executed_steps)]
-            executed_steps.append({
-                'step': action.get('step', len(executed_steps) + 1),
-                'tool': action.get('tool'), 'status': 'cancelled',
-                'error': 'Cancelled by the user before this step completed.',
-            })
-            command.steps = list(executed_steps)
+        for task in execution_steps:
+            if task['status'] == 'running':
+                task['status'] = 'cancelled' if was_cancelled else 'blocked'
+                task['error'] = (
+                    'Cancelled by the user before this step completed.'
+                    if was_cancelled else
+                    'A required prerequisite was not met.'
+                )
+            elif task['status'] == 'pending':
+                task['status'] = 'blocked'
+                task['error'] = 'Not run because an earlier required step did not complete.'
+        command.steps = [dict(step) for step in execution_steps]
         command.interpreted_plan = _evaluate_objective_coverage(
+            command.interpreted_plan or {}, command.steps or [], command.status)
+        command.interpreted_plan = _evaluate_goal_completion(
             command.interpreted_plan or {}, command.steps or [], command.status)
         command.result_summary = (
             'The command was cancelled. Completed steps were not rolled back.'
@@ -1118,18 +1918,22 @@ async def execute(session: AsyncSession, command_id: int) -> None:
         has_completed_steps = bool(locals().get('executed_steps'))
         command.status = 'partially_completed' if has_completed_steps else 'failed'
         command.worker_lease_until = None
-        if 'executed_steps' in locals() and len(executed_steps) < len(planned_actions):
-            action = planned_actions[len(executed_steps)]
-            executed_steps.append({
-                'step': action.get('step', len(executed_steps) + 1),
-                'tool': action.get('tool'), 'status': 'failed',
-                'error': 'This step could not be completed. Technical details are available to authorized support staff.',
-            })
-            command.steps = list(executed_steps)
+        marked_failure = False
+        for task in execution_steps:
+            if task['status'] == 'running' and not marked_failure:
+                task['status'] = 'failed'
+                task['error'] = 'This step could not be completed. Technical details are available to authorized support staff.'
+                marked_failure = True
+            elif task['status'] == 'pending':
+                task['status'] = 'blocked'
+                task['error'] = 'Not run because an earlier required step did not complete.'
+        command.steps = [dict(step) for step in execution_steps]
         # Keep exception details in protected server logs only. The persisted
         # response is safe for ordinary Command Center users.
         command.result_summary = 'We could not complete this operation. Any earlier completed steps are shown above.'
         command.interpreted_plan = _evaluate_objective_coverage(
+            command.interpreted_plan or {}, command.steps or [], command.status)
+        command.interpreted_plan = _evaluate_goal_completion(
             command.interpreted_plan or {}, command.steps or [], command.status)
         command.updated_at = datetime.now(timezone.utc)
         await record(session, actor.id, 'command', command.id,

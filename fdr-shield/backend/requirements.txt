@@ -26,3 +26,7 @@ scikit-learn>=1.5,<2 # internal review-priority training and inference
 joblib>=1.4,<2       # versioned model artifact serialization
 pytest
 pytest-asyncio
+
+langgraph>=0.2,<1
+langgraph-checkpoint-postgres>=2.0,<4
+psycopg[binary]>=3.2,<4

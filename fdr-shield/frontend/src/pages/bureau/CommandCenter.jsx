@@ -372,8 +372,18 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
           {(() => {
             const done = (progress.steps || []).filter((step) => step.status === 'succeeded').length;
             const total = Math.max(planSteps.length, progress.steps?.length || 0);
+            const counts = {
+              completed: done,
+              running: (progress.steps || []).filter((step) => step.status === 'running').length,
+              pending: (progress.steps || []).filter((step) => step.status === 'pending').length,
+              failed: (progress.steps || []).filter((step) => step.status === 'failed').length,
+              blocked: (progress.steps || []).filter((step) => step.status === 'blocked').length,
+            };
             const percentage = progress.status === 'succeeded' ? 100
-              : Math.min(99, progress.progress_percentage ?? (total ? Math.round(done / total * 100) : 0));
+              : Math.min(99, total ? Math.round(done / total * 100) : 0);
+            const isRunning = progress.status === 'running';
+            const isQueued = progress.status === 'confirmed';
+            const hasMeasuredProgress = progress.status === 'succeeded' || done > 0;
             const visibleSteps = planSteps.length
               ? planSteps.map((step, index) => {
                 const result = (progress.steps || []).find((item) => item.step === (step.step || index + 1));
@@ -384,45 +394,86 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
               <>
                 <div className="mt-5" aria-label="Execution progress">
                   <div className="mb-1 flex justify-between text-sm">
-                    <span className="font-medium">{percentage}% completed</span>
-                    <span className="text-slate-500">{Math.max(0, 100 - percentage)}% remaining</span>
+                    <span className="font-medium">
+                      {progress.status === 'scheduled' ? 'Scheduled · waiting for its run time'
+                        : isQueued ? 'Queued · waiting for a worker'
+                          : isRunning && !hasMeasuredProgress
+                            ? `Working${progress.current_step ? ` · ${progress.current_step}` : '…'}`
+                            : `${percentage}% completed · ${done} of ${total} steps`}
+                    </span>
+                    {hasMeasuredProgress && progress.status !== 'succeeded' && (
+                      <span className="text-slate-500">{Math.max(0, 100 - percentage)}% remaining</span>
+                    )}
                   </div>
-                  <div role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow={percentage}
-                    className="h-3 overflow-hidden rounded-full bg-slate-200">
-                    <div className="h-full rounded-full bg-indigo-700 transition-[width] duration-300"
-                      style={{ width: `${percentage}%` }} />
+                  <div
+                    role="progressbar"
+                    aria-label="Execution progress"
+                    aria-valuemin={hasMeasuredProgress ? 0 : undefined}
+                    aria-valuemax={hasMeasuredProgress ? 100 : undefined}
+                    aria-valuenow={hasMeasuredProgress ? percentage : undefined}
+                    aria-valuetext={hasMeasuredProgress
+                      ? `${percentage}% complete; ${done} of ${total} steps completed`
+                      : progress.status === 'scheduled' ? 'Scheduled; waiting for run time'
+                        : isQueued ? 'Queued; waiting for a worker' : 'Work in progress'}
+                    className="h-3 overflow-hidden rounded-full bg-slate-200"
+                  >
+                    {progress.status === 'scheduled' ? (
+                      <div className="h-full w-full bg-slate-300" />
+                    ) : hasMeasuredProgress ? (
+                      <div className="flex h-full">
+                        <div className="h-full rounded-l-full bg-indigo-700 transition-[width] duration-500"
+                          style={{ width: `${percentage}%` }} />
+                        {isRunning && percentage < 100 && (
+                          <div className="h-full min-w-2 flex-1 animate-pulse bg-indigo-300" />
+                        )}
+                      </div>
+                    ) : (
+                      <div className="h-full w-1/3 animate-pulse rounded-full bg-indigo-500" />
+                    )}
                   </div>
                 </div>
                 <ol className="mt-4 space-y-2">
                   {visibleSteps.map((step, index) => (
-                    <li className="flex items-start justify-between gap-3 rounded-lg border p-3 text-sm" key={index}>
-                      <span>{index + 1}. {taskLabel(step.tool)}</span>
+                    <li className="flex items-start justify-between gap-3 rounded-lg border p-3 text-sm" key={step.task_id || index}>
+                      <span>{index + 1}. {taskLabel(step.tool)}{step.task_id ? ` · ${step.task_id}` : ''}</span>
                       <span className={`shrink-0 font-semibold ${
                         step.status === 'succeeded' ? 'text-green-700'
-                          : step.status === 'failed' ? 'text-red-700'
+                          : ['failed', 'blocked'].includes(step.status) ? 'text-red-700'
                             : step.status === 'running' ? 'text-indigo-700' : 'text-slate-500'
                       }`}>{step.status === 'succeeded' ? 'Completed' : step.status === 'running' ? 'In progress'
-                        : step.status === 'failed' ? 'Not completed' : 'Pending'}</span>
+                        : step.status === 'failed' ? 'Failed' : step.status === 'blocked' ? 'Blocked' : 'Pending'}</span>
                     </li>
                   ))}
                 </ol>
+                <p className="mt-2 text-xs text-slate-600" aria-live="polite">
+                  Completed {counts.completed} · Running {counts.running} · Pending {counts.pending} · Failed {counts.failed} · Blocked {counts.blocked}
+                </p>
               </>
             );
           })()}
 
           {progress.result_summary && (
             (() => {
-              const answerStep = progress.steps?.find((step) => step.result?.answer);
-              if (!answerStep) {
+              const answerSteps = (progress.steps || []).filter((step) => step.result?.answer);
+              if (!answerSteps.length) {
                 return <div className="prose prose-sm mt-3 max-w-none rounded bg-slate-50 p-4">
                   <ReactMarkdown remarkPlugins={[remarkGfm]}>{progress.result_summary}</ReactMarkdown>
                 </div>;
               }
               return (
-                <div className="mt-3 rounded-lg bg-slate-50 p-4">
-                  <div className="prose prose-sm max-w-none text-slate-900">
-                    <ReactMarkdown remarkPlugins={[remarkGfm]}>{answerStep.result.answer}</ReactMarkdown>
-                  </div>
+                <div className="mt-3 space-y-3 rounded-lg bg-slate-50 p-4">
+                  {answerSteps.map((step) => (
+                    <section key={step.task_id || step.step || step.tool}>
+                      {answerSteps.length > 1 && (
+                        <h4 className="mb-1 text-sm font-semibold text-slate-700">
+                          {step.step ? `Step ${step.step}: ` : ''}{taskLabel(step.tool)}
+                        </h4>
+                      )}
+                      <div className="prose prose-sm max-w-none text-slate-900">
+                        <ReactMarkdown remarkPlugins={[remarkGfm]}>{step.result.answer}</ReactMarkdown>
+                      </div>
+                    </section>
+                  ))}
                 </div>
               );
             })()
