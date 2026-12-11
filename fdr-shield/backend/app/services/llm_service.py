@@ -49,21 +49,9 @@ async def request_command_llm(settings, payload: dict, parse=None):
 
 
 def provider_error_message(error) -> str:
-    if error and error[0] == 'http':
-        status = error[1]
-        if status in {401, 403}:
-            detail = 'All configured LLM providers rejected the API key or model access.'
-        elif status == 402:
-            detail = 'All configured LLM providers failed; a provider requires billing or credits.'
-        elif status == 429:
-            detail = 'All configured LLM providers failed; quotas or rate limits were reached.'
-        else:
-            detail = f'All configured LLM providers failed; last HTTP status was {status}.'
-    elif error:
-        detail = f'All configured LLM providers failed ({error[1]}).'
-    else:
-        detail = 'No LLM provider is configured with an API key and model.'
-    return f'{detail} No assistant answer was generated; check provider configuration.'
+    # Provider names, HTTP codes, and configuration details are diagnostics, not
+    # user-facing operational content. Keep those in server logs only.
+    return 'I could not prepare a response at this time. No additional record lookup or action was performed.'
 
 
 async def generate_command_chat_reply(question: str, fallback: str,
@@ -140,6 +128,28 @@ async def generate_grounded_reply(question: str, tool_name: str, tool_result: di
 
 def grounded_fallback(tool_name: str, tool_result: dict) -> str:
     """Render a concise answer from trusted query output without making new claims."""
+    if tool_name == 'prepare_reminders':
+        prepared = tool_result.get('drafts_prepared', 0)
+        omitted = len(tool_result.get('omitted') or [])
+        return (
+            f"Prepared {prepared} reminder draft(s)"
+            + (f"; {omitted} record(s) were omitted because contact details were unavailable" if omitted else "")
+            + ". No messages were sent."
+        )
+
+    if tool_name == 'recheck_document':
+        count = tool_result.get('rechecked_count', 0)
+        return f"Started document reprocessing for {count} FDR record(s). This is not bank verification."
+
+    if tool_name == 'escalate_cases':
+        return f"Escalated {tool_result.get('escalated_count', 0)} case(s) through the portal workflow."
+
+    if tool_name in {'pause_case', 'resume_case'}:
+        return f"The requested workflow action completed with execution state: {tool_result.get('execution_state', 'not returned')}."
+
+    if tool_name == 'retry_node':
+        return f"Workflow retry completed with execution state: {tool_result.get('execution_state', 'not returned')}."
+
     if tool_name == 'count_fdrs':
         return f"There are {tool_result.get('total_fdrs', 0)} FDR record(s) in the data visible to your account."
 
@@ -272,7 +282,7 @@ def grounded_fallback(tool_name: str, tool_result: dict) -> str:
             f"Found {tool_result.get('total_failed', 0)} failed or uncertain notification(s). "
             f"Counts by channel: {json.dumps(tool_result.get('by_channel', {}), sort_keys=True)}."
         )
-    return f"Read-only query result:\n{json.dumps(tool_result, ensure_ascii=False, default=str)[:3500]}"
+    return 'The operation returned a result, but no user-readable summary is available.'
 
 
 async def generate_grounded_reply_with_source(
@@ -285,10 +295,7 @@ async def generate_grounded_reply_with_source(
 
     serialized_result = json.dumps(tool_result, ensure_ascii=False, default=str)
     if len(serialized_result) > 24000:
-        logger.warning(
-            'Grounded assistant result for %s exceeds the LLM context limit; using structured fallback.',
-            tool_name,
-        )
+        logger.warning('Grounded assistant result exceeds the response context limit for tool %s.', tool_name)
         return fallback, 'deterministic-grounded-fallback'
 
     payload = {

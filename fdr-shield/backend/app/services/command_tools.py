@@ -76,6 +76,10 @@ class ListDiscrepanciesArgs(StrictCommandArgs):
 
 class ListRecentFdrsArgs(StrictCommandArgs):
     limit: int = Field(default=5, ge=1, le=50)
+    state: Optional[Literal[
+        'submitted', 'under_scrutiny', 'verified', 'mismatch',
+        'renewal_requested', 'expired', 'release_requested', 'released',
+    ]] = None
 
 
 class SummarizeFailedNotificationsArgs(StrictCommandArgs):
@@ -105,6 +109,7 @@ class ResumeCaseArgs(StrictCommandArgs):
 class PrepareRemindersArgs(StrictCommandArgs):
     days: int = Field(default=30, ge=1, le=180)
     state: str = Field(default='renewal_required')
+    fdr_ids: Optional[List[int]] = None
 
 
 class EscalateCasesArgs(StrictCommandArgs):
@@ -217,8 +222,10 @@ async def preview_find_fdrs(session: AsyncSession, actor: User, args: FindFdrsAr
 
 
 async def execute_find_fdrs(session: AsyncSession, actor: User, args: FindFdrsArgs, plan: dict, progress_cb: Optional[Callable] = None) -> dict:
-    targets = plan.get('resolved_targets', [])
-    metadata = plan.get('result_metadata') or {}
+    # Requery at execution time, particularly for a user-confirmed delayed read.
+    preview = await preview_find_fdrs(session, actor, args)
+    targets = preview.get('targets', [])
+    metadata = preview.get('result_metadata') or {}
     return {
         'found': metadata.get('matched_total', len(targets)),
         'returned_count': len(targets),
@@ -320,6 +327,8 @@ async def preview_list_recent_fdrs(session: AsyncSession, actor: User, args: Lis
     query = select(FDR)
     if actor.role == Role.INSTITUTION.value:
         query = query.where(FDR.institution_id == actor.institution_id)
+    if args.state:
+        query = query.where(FDR.status == args.state)
     rows = list((await session.scalars(query.order_by(FDR.id.desc()).limit(args.limit))).all())
     targets = [{
         'fdr_id': row.id,
@@ -338,7 +347,8 @@ async def preview_list_recent_fdrs(session: AsyncSession, actor: User, args: Lis
     return {
         'targets': targets,
         'snapshot': [],
-        'effect_summary': f'Retrieve the {len(targets)} most recently created authorized FDR record(s).',
+        'effect_summary': f'Retrieve the {len(targets)} most recently created authorized FDR record(s)'
+            + (f' with status {args.state}.' if args.state else '.'),
         'warnings': [] if targets else ['No FDR records are available in your authorized data scope.'],
         'result_metadata': {'returned_count': len(targets), 'requested_count': args.limit},
     }
@@ -346,7 +356,7 @@ async def preview_list_recent_fdrs(session: AsyncSession, actor: User, args: Lis
 
 async def execute_list_recent_fdrs(session: AsyncSession, actor: User, args: ListRecentFdrsArgs,
                                    plan: dict, progress_cb: Optional[Callable] = None) -> dict:
-    records = plan.get('resolved_targets', [])
+    records = (await preview_list_recent_fdrs(session, actor, args))['targets']
     return {'count': len(records), 'records': records}
 
 
@@ -688,6 +698,8 @@ async def preview_prepare_reminders(session: AsyncSession, actor: User, args: Pr
         .where(FDR.maturity_date >= today, FDR.maturity_date <= upper)
     )
     if args.state:query=query.where(WorkflowInstance.lifecycle_state==args.state)
+    if args.fdr_ids is not None:
+        query=query.where(FDR.id.in_(args.fdr_ids)) if args.fdr_ids else query.where(FDR.id == -1)
     if actor.role == Role.INSTITUTION.value:
         query = query.where(FDR.institution_id == actor.institution_id)
     rows = (await session.execute(query.order_by(FDR.maturity_date,FDR.id).limit(100))).all()

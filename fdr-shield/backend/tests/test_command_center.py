@@ -1,6 +1,6 @@
 import asyncio
 import json
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker,create_async_engine
 from sqlalchemy.pool import StaticPool
@@ -96,7 +96,8 @@ def test_natural_language_multitool_plan_is_validated_confirmed_and_executes_onl
             raw_plan=json.dumps({
                 'actions':[
                     {'tool':'find_fdrs','args':{'days':30}},
-                    {'tool':'prepare_reminders','args':{'days':30,'state':'renewal_required'}},
+                    {'tool':'prepare_reminders','args':{'days':30,'state':'renewal_required'},
+                     'depends_on':1},
                 ],
                 'confidence':0.98,
             })
@@ -116,6 +117,10 @@ def test_natural_language_multitool_plan_is_validated_confirmed_and_executes_onl
             assert command.requires_confirmation is True
             assert [step['tool'] for step in plan['steps']]==['find_fdrs','prepare_reminders']
             assert plan['steps'][0]['resolved_targets'][0]['fdr_number']=='FDR-MULTI-1'
+            assert plan['actions'][1]['args']['fdr_ids']==[fdr.id]
+            coverage={item['key']:item for item in plan['objective_coverage']}
+            assert coverage['maturity_search']['action_steps']==[1]
+            assert coverage['reminder_drafts']['action_steps']==[2]
 
             await command_service.confirm(session,official,command.id,command.plan_hash)
             await command_service.execute(session,command.id)
@@ -124,6 +129,70 @@ def test_natural_language_multitool_plan_is_validated_confirmed_and_executes_onl
             assert command.steps[1]['result']['drafts_prepared']==1
             assert command.steps[1]['result']['drafts'][0]['status']=='draft_not_sent'
             assert 'no messages were sent' in command.steps[1]['result']['note'].lower()
+            assert {item['status'] for item in command.interpreted_plan['objective_coverage']} == {'succeeded'}
+        await engine.dispose()
+    asyncio.run(run())
+
+
+def test_command_objective_extractor_refuses_unsupported_work_and_detects_omitted_operations():
+    from app.services.command_service import (
+        _evaluate_objective_coverage, _parse_scheduled_followup, _required_command_objectives,
+    )
+
+    objectives = _required_command_objectives(
+        'Find FDRs expiring soon and prepare reminder drafts for them'
+    )
+    assert {item['key'] for item in objectives} == {'maturity_search', 'reminder_drafts'}
+    scheduled_at, query = _parse_scheduled_followup('Find the latest FDRs and check again tomorrow')
+    assert scheduled_at is not None and query == 'Find the latest FDRs'
+    with pytest.raises(InvalidStateTransition, match='cannot perform external bank verification'):
+        _required_command_objectives('Verify this FDR with the bank')
+    with pytest.raises(InvalidStateTransition, match='cannot send them'):
+        _required_command_objectives('Send reminders for FDRs maturing soon')
+    evaluated = _evaluate_objective_coverage(
+        {'objective_coverage': [{'key': 'query', 'action_steps': [1], 'status': 'pending'}]},
+        [{'step': 1, 'status': 'succeeded', 'result': {'data': {'truncated': True}}}],
+        'succeeded',
+    )
+    assert evaluated['objective_coverage'][0]['status'] == 'partially_completed'
+
+
+def test_confirmed_delayed_read_command_is_persisted_cancellable_and_outbox_scheduled(monkeypatch):
+    from app.services import command_service
+
+    async def run():
+        engine=create_async_engine('sqlite+aiosqlite:///:memory:',poolclass=StaticPool,
+            connect_args={'check_same_thread':False})
+        factory=async_sessionmaker(engine,expire_on_commit=False)
+        async with engine.begin() as conn: await conn.run_sync(Base.metadata.create_all)
+        async with factory() as session:
+            actor=User(email='scheduled-official@example.test',full_name='Official',password_hash='x',
+                role=Role.AICTE_OFFICIAL.value,status='active',is_active=True)
+            session.add(actor);await session.flush()
+            text='Count FDR records and report back in 1 day'
+            command,plan=await command_service.interpret(
+                session,actor,text,'scheduled-command-key-0001','scheduled-command-conversation')
+            assert command.status=='planned' and command.requires_confirmation
+            assert plan['tool']=='count_fdrs'
+            assert command.scheduled_at is not None
+            await command_service.confirm(session,actor,command.id,command.plan_hash)
+            assert command.status=='scheduled'
+            wake=await session.scalar(select(OutboxEvent).where(
+                OutboxEvent.aggregate_id==str(command.id),OutboxEvent.event_type=='COMMAND_EXECUTE'))
+            assert wake is not None and wake.status=='pending'
+            assert wake.next_attempt_at is not None
+            command.scheduled_at=datetime.now(timezone.utc)-timedelta(minutes=1)
+            await session.commit()
+            from app.workers import tasks_commands
+            monkeypatch.setattr(tasks_commands,'SessionLocal',factory)
+            recovered=await tasks_commands._recover_expired_commands()
+            assert recovered['due_scheduled_commands']==1
+            recovery_wake=await session.scalar(select(OutboxEvent).where(
+                OutboxEvent.aggregate_id==str(command.id),
+                OutboxEvent.idempotency_key.like(f'command:{command.id}:scheduled-recover:%')))
+            assert recovery_wake is not None
+            await command_service.cancel(session,actor,command.id,'Cancel scheduled check.')
+            assert command.status=='cancelled'
         await engine.dispose()
     asyncio.run(run())
 
@@ -157,7 +226,8 @@ def test_fdr_count_question_uses_authorized_database_count():
             for index,institution in enumerate((one,one,two),1):
                 session.add(FDR(institution_id=institution.id,fdr_number=f'COUNT-{index}',
                     bank_name='SBI',branch='Main',amount=1000,issue_date=date.today(),
-                    maturity_date=date.today()+timedelta(days=30),status='submitted',
+                    maturity_date=date.today()+timedelta(days=30),
+                    status='verified' if index==3 else 'submitted',
                     trust_badge='self_declared',declared_data={}))
             await session.flush()
 
@@ -176,6 +246,9 @@ def test_fdr_count_question_uses_authorized_database_count():
             assert _parse_offline('tell me about last five FDRs') == {
                 'intent':'LIST_RECENT_FDRS','args':{'limit':5},
             }
+            assert _parse_offline('show the last 2 submitted FDRs') == {
+                'intent':'LIST_RECENT_FDRS','args':{'limit':2,'state':'submitted'},
+            }
             assert await preview_count_fdrs(session,official,CountFdrsArgs()) == {
                 'targets':[],'snapshot':[],
                 'effect_summary':'Count all FDR records visible to this user in the portal: 3.',
@@ -189,6 +262,10 @@ def test_fdr_count_question_uses_authorized_database_count():
             assert [item['fdr_number'] for item in recent_official['targets']] == [
                 'COUNT-3','COUNT-2',
             ]
+            recent_submitted = await preview_list_recent_fdrs(
+                session,official,ListRecentFdrsArgs(limit=2,state='submitted')
+            )
+            assert [item['fdr_number'] for item in recent_submitted['targets']] == ['COUNT-2','COUNT-1']
             recent_institution = await preview_list_recent_fdrs(
                 session,institution_user,ListRecentFdrsArgs(limit=5)
             )
@@ -205,6 +282,12 @@ def test_fdr_count_question_uses_authorized_database_count():
             assert recent_command is not None
             assert recent_plan['tool'] == 'list_recent_fdrs'
             assert recent_plan['args'] == {'limit': 2}
+            submitted_command, submitted_plan = await interpret(
+                session,institution_user,'show the last 2 submitted FDRs',
+                'recent-submitted-institution-read-1',
+            )
+            assert submitted_command is not None
+            assert submitted_plan['args'] == {'limit': 2,'state':'submitted'}
             actual_result = await execute_list_recent_fdrs(
                 session,institution_user,ListRecentFdrsArgs(limit=2),recent_plan,None
             )
@@ -743,6 +826,24 @@ def test_persisted_chat_context_can_resolve_followup_then_run_real_scoped_tool(m
     asyncio.run(run())
 
 
+def test_command_api_sanitizes_legacy_worker_diagnostics():
+    from app.api.v1.commands import _user_safe_steps, _user_safe_summary
+
+    leaked = (
+        'Execution failed safely: ValidationError: 1 validation error for ListRecentFdrsArgs '
+        'state Extra inputs are not permitted'
+    )
+    assert _user_safe_summary(leaked, 32) == (
+        "We couldn't complete this command. Please retry. Please contact support with command #32."
+    )
+    assert _user_safe_summary('The query completed with 4 records.', 32) == (
+        'The query completed with 4 records.'
+    )
+    assert _user_safe_steps([{'step': 1, 'error': 'ValidationError: private diagnostic'}]) == [
+        {'step': 1, 'error': 'This step could not be completed. Please retry or contact support.'}
+    ]
+
+
 def test_conversational_greeting_with_low_intent_confidence_routes_to_chat_not_error(monkeypatch):
     import app.services.command_service as service
     import app.services.llm_service as llm_service
@@ -856,7 +957,7 @@ def test_llm_provider_chain_falls_through_in_priority_order(monkeypatch):
     ]
 
 
-def test_chat_reply_reports_provider_http_status_without_logging_credentials(monkeypatch, caplog):
+def test_chat_reply_hides_provider_diagnostics_from_user(monkeypatch, caplog):
     from types import SimpleNamespace
     import httpx
     import app.services.llm_service as service
@@ -877,8 +978,9 @@ def test_chat_reply_reports_provider_http_status_without_logging_credentials(mon
     monkeypatch.setattr(service.httpx, 'AsyncClient', Client)
     reply, source = asyncio.run(service.generate_command_chat_reply('Hello', 'fallback'))
 
-    assert 'rejected the API key or model access' in reply
-    assert 'No assistant answer was generated' in reply
+    assert reply == 'I could not prepare a response at this time. No additional record lookup or action was performed.'
+    assert '401' not in reply
+    assert 'provider' not in reply.lower()
     assert source == 'llm-provider-error'
     assert 'provider groq returned HTTP 401' in caplog.text
     assert 'test-key' not in caplog.text

@@ -77,9 +77,13 @@ async def _process_command(command_id: int):
             command=await session.get(CommandExecution,command_id)
             if command and command.status in {'confirmed','running'}:
                 previous=command.status;command.status='failed'
-                command.result_summary=f'Execution failed safely: {type(exc).__name__}: {exc}'[:4000]
+                # Keep traceback/exception detail in protected worker logs only.
+                command.result_summary=(
+                    "We couldn't complete this command. Please retry; if it keeps failing, "
+                    f"contact support with command #{command.id}."
+                )
                 await record(session,command.user_id,'command',command.id,'COMMAND_FAILED','worker',
-                    {'status':[previous,'failed'],'error':[None,command.result_summary]},actor_type='system')
+                    {'status':[previous,'failed']},actor_type='system')
                 await session.commit()
 
 

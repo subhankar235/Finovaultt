@@ -83,6 +83,33 @@ describe('NidhiTrack UI smoke tests', () => {
     expect(screen.queryByText(/Execution plan · Tool:/)).not.toBeInTheDocument();
   });
 
+  it('keeps prior results hidden and expands timestamp-ordered history on demand', async () => {
+    client.get.mockResolvedValue({ data: Array.from({ length: 8 }, (_, index) => ({
+      id: index + 1,
+      raw_command: `Previous request ${index + 1}`,
+      status: 'succeeded',
+      result_summary: `Result ${index + 1}`,
+      mode: 'action',
+      created_at: new Date(Date.UTC(2026, 0, index + 1)).toISOString(),
+    })).reverse() });
+    renderWithQueryClient(<MemoryRouter><CommandCenter/></MemoryRouter>);
+
+    expect(await screen.findByRole('button', { name: 'Show previous results (8)' })).toBeInTheDocument();
+    expect(screen.queryByText('Previous request 8')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show previous results (8)' }));
+    const newest = await screen.findByRole('button', { name: /Previous request 8/ });
+    const oldest = screen.getByRole('button', { name: /Previous request 1/ });
+    expect(newest).toBeInTheDocument();
+    expect(oldest).toBeInTheDocument();
+    expect(newest.compareDocumentPosition(oldest) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByText(new Date(Date.UTC(2026, 0, 8)).toLocaleString())).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Hide previous results' })).toHaveAttribute('aria-expanded', 'true');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Hide previous results' }));
+    expect(screen.queryByRole('button', { name: /Previous request 1/ })).not.toBeInTheDocument();
+  });
+
   it('disables a Command Center write confirmation once the command is queued', async () => {
     client.get.mockResolvedValue({ data: [] });
     client.post.mockImplementation((url) => url === '/commands/interpret'
@@ -121,14 +148,14 @@ describe('NidhiTrack UI smoke tests', () => {
       target: { value: 'Find deposits maturing soon and prepare reminders' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
-    expect(await screen.findByText('Step 1: find_fdrs')).toBeInTheDocument();
-    expect(screen.getByText('Step 2: prepare_reminders')).toBeInTheDocument();
-    expect(screen.getByText('Plan source: configured LLM')).toBeInTheDocument();
+    expect(await screen.findByText(/Step 1: Find FDRs matching the maturity criteria/)).toBeInTheDocument();
+    expect(screen.getByText(/Step 2: Prepare reminder drafts/)).toBeInTheDocument();
+    expect(screen.queryByText(/Plan source:/)).not.toBeInTheDocument();
     expect(screen.getByText('Prepare reminder drafts; no messages are sent.')).toBeInTheDocument();
     expect(screen.getAllByText('FDR-5', { exact: false })).toHaveLength(2);
   });
 
-  it('renders grounded FDR answers and keeps structured database evidence available', async () => {
+  it('renders grounded FDR answers without exposing internal provider details or raw JSON', async () => {
     client.get.mockImplementation((url) => {
       if (url === '/commands') return Promise.resolve({ data: [{
         id: 8, raw_command: 'What is recorded for FDR-1024?', status: 'succeeded',
@@ -144,11 +171,12 @@ describe('NidhiTrack UI smoke tests', () => {
       return Promise.reject(new Error(`Unexpected GET ${url}`));
     });
     renderWithQueryClient(<MemoryRouter><CommandCenter/></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Show previous results (1)' }));
     fireEvent.click(await screen.findByRole('button', { name: /What is recorded for FDR-1024/ }));
     expect(await screen.findByText('FDR-1024 has a recorded amount of 1000.')).toBeInTheDocument();
-    expect(screen.getByText('LLM answer grounded in authorized database results')).toBeInTheDocument();
-    fireEvent.click(screen.getByText('Show structured database result'));
-    expect(screen.getByText(/"fdr_number": "FDR-1024"/)).toBeInTheDocument();
+    expect(screen.queryByText(/LLM answer grounded/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Show structured database result/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/"fdr_number"/)).not.toBeInTheDocument();
   });
 
   it('accepts a supported upload and reports the selected file', () => {

@@ -2,6 +2,27 @@ import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { client } from '../../api/client';
 import { useAuthStore } from '../../store/authStore';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+
+const taskLabels = {
+  list_recent_fdrs: 'Retrieve recent FDR records',
+  count_fdrs: 'Count authorized FDR records',
+  find_fdrs: 'Find FDRs matching the maturity criteria',
+  list_cases: 'Review matching workflow cases',
+  get_fdr_details: 'Review FDR details and recorded evidence',
+  analyze_maturing_discrepancies: 'Analyze maturity and discrepancy records',
+  list_unresolved_discrepancies: 'Review unresolved discrepancies',
+  recheck_document: 'Reprocess the selected FDR documents',
+  prepare_reminders: 'Prepare reminder drafts',
+  escalate_cases: 'Escalate matching cases',
+  explain_case_status: 'Review workflow status',
+  get_task_status: 'Retrieve the saved command status',
+};
+
+function taskLabel(tool) {
+  return taskLabels[tool] || 'Complete the requested FDR operation';
+}
 
 function getConversationId(userId){
   const key=`fdr-command-conversation:${userId||'session'}`;
@@ -14,6 +35,7 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
   const [text, setText] = useState('');
   const [active, setActive] = useState(null);
   const [chatMessages, setChatMessages] = useState([]);
+  const [showAllHistory, setShowAllHistory] = useState(false);
   const [progress, setProgress] = useState(null);
   const [sseActive, setSseActive] = useState(false);
   const qc = useQueryClient();
@@ -25,6 +47,12 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
     queryFn: () => client.get('/commands',{params:{conversation_id:conversationId,page:1,size:100}}).then((r) => r.data),
     refetchInterval: 5000,
   });
+  const historyItems = history.data || [];
+  const orderedHistoryItems = [...historyItems].sort((a, b) =>
+    new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime()
+  );
+  const visibleHistoryItems = showAllHistory ? orderedHistoryItems : [];
+  const visibleChatMessages = showAllHistory ? chatMessages : chatMessages.slice(-1);
 
   useEffect(()=>{
     if(!history.data)return;
@@ -34,6 +62,7 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
       interpreter:item.interpreter,
       mode:item.mode,
       commandId:item.id,
+      createdAt:item.created_at,
     }));
     setChatMessages(current=>{
       const persistedIds=new Set(persisted.map(message=>message.commandId));
@@ -110,7 +139,7 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
         try {
           const state = JSON.parse(event.data);
           setProgress((current) => ({ ...current, ...state, command_id: id, queued: true }));
-          if (['succeeded', 'failed', 'cancelled'].includes(state.status)) {
+          if (['succeeded', 'failed', 'partially_completed', 'blocked', 'cancelled'].includes(state.status)) {
             stream.close();
             setSseActive(false);
           }
@@ -126,7 +155,7 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
           pollTimer = setInterval(() => {
             client.get(`/commands/${id}`).then((r) => {
               setProgress((current) => ({ ...current, ...r.data, command_id: id, queued: true }));
-              if (['succeeded', 'failed', 'cancelled'].includes(r.data.status)) {
+              if (['succeeded', 'failed', 'partially_completed', 'blocked', 'cancelled'].includes(r.data.status)) {
                 clearInterval(pollTimer);
               }
             }).catch(() => {});
@@ -165,7 +194,7 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
     ? `${planSteps.length} registered steps`
     : (firstStep.tool || active?.plan?.tool || active?.plan?.intent);
   const confirmedCommandStatus = active?.command_id === progress?.command_id &&
-    ['confirmed','running','succeeded','failed','cancelled'].includes(progress?.status)
+    ['confirmed','scheduled','running','succeeded','failed','partially_completed','blocked','cancelled'].includes(progress?.status)
     ? progress.status : null;
 
   return (
@@ -220,15 +249,12 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
         )}
       </form>
 
-      {chatMessages.length > 0 && (
+      {visibleChatMessages.length > 0 && (
         <section className="mt-5 space-y-3" aria-label="Assistant conversation" aria-live="polite">
-          {chatMessages.map((message, index) => (
+          {visibleChatMessages.map((message, index) => (
             <article key={`${index}-${message.question}`} className="rounded-xl border bg-white p-4">
               <p className="text-sm font-semibold text-slate-700">You: {message.question}</p>
               <p className="mt-2 whitespace-pre-wrap text-sm text-slate-900">Assistant: {message.reply||'Working…'}</p>
-              {message.interpreter === 'deterministic-chat-fallback' && (
-                <p className="mt-2 text-xs text-amber-800">LLM unavailable; showing local guidance.</p>
-              )}
             </article>
           ))}
         </section>
@@ -237,19 +263,14 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
       {active && (
         <article className="mt-5 rounded-xl border border-indigo-200 bg-white p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-lg font-semibold">Execution plan · Tool: {toolName}</h2>
-            <span className="rounded bg-indigo-50 px-2 py-1 text-xs font-mono text-indigo-900">
-              Plan hash: {active.plan_hash?.slice(0, 16)}…
-            </span>
+            <h2 className="text-lg font-semibold">Execution plan</h2>
           </div>
           <p className="mt-1 text-sm text-slate-700">{effectSummary}</p>
-          {active.interpreter&&<p className="mt-1 text-xs text-slate-500">Plan source: {active.interpreter?.startsWith('llm-structured')?'configured LLM':'deterministic offline fallback'}</p>}
-
           {planSteps.length > 1 && (
             <ol className="mt-4 space-y-2 rounded-lg border bg-slate-50 p-3 text-sm">
               {planSteps.map((step, index) => (
                 <li key={`${step.step || index}-${step.tool}`}>
-                  <span className="font-semibold">Step {step.step || index + 1}: {step.tool}</span>
+                  <span className="font-semibold">Step {step.step || index + 1}: {taskLabel(step.tool)}</span>
                   {step.requires_confirmation && <span className="ml-2 text-xs text-amber-800">confirmation required</span>}
                   <p className="mt-1 text-slate-600">{step.effect_summary}</p>
                 </li>
@@ -284,8 +305,7 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
           )}
 
           <div className="mt-4 rounded-lg bg-slate-50 p-3 text-xs text-slate-600">
-            ℹ️ Target case states and workflow versions will be re-verified at confirmation.
-            Any state drift triggers re-planning.
+            ℹ️ Target case states are checked at confirmation. Scheduled read-only queries fetch current authorized data when they run.
           </div>
 
           {active.requires_confirmation ? (
@@ -294,11 +314,13 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
               disabled={confirm.isPending || Boolean(confirmedCommandStatus)}
               className="mt-4 rounded-lg bg-indigo-950 px-4 py-2 font-semibold text-white disabled:opacity-50"
             >
-              {confirm.isPending ? 'Confirming…' : confirmedCommandStatus === 'confirmed' ? 'Command queued'
+              {confirm.isPending ? 'Confirming…' : confirmedCommandStatus === 'scheduled' ? 'Follow-up scheduled'
+                : confirmedCommandStatus === 'confirmed' ? 'Command queued'
                 : confirmedCommandStatus === 'running' ? 'Command running'
                   : confirmedCommandStatus === 'succeeded' ? 'Command completed'
                     : confirmedCommandStatus === 'failed' ? 'Command failed'
-                      : confirmedCommandStatus === 'cancelled' ? 'Command cancelled' : 'Confirm and execute'}
+                    : confirmedCommandStatus === 'cancelled' ? 'Command cancelled'
+                      : active.scheduled_at ? 'Confirm scheduled follow-up' : 'Confirm and execute'}
             </button>
           ) : (
             <p className={`mt-4 rounded p-3 text-sm ${active.status==='succeeded'?'bg-green-50 text-green-900':active.status==='failed'?'bg-red-50 text-red-900':'bg-blue-50 text-blue-900'}`}>
@@ -324,12 +346,19 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
               <h2 className="font-semibold text-slate-900">
                 Command #{progress.command_id} · <span className="uppercase text-indigo-700">{progress.status}</span>
               </h2>
-              <p className="mt-1 text-xs text-slate-500">
-                Execution runs as a background job; cancelling stops execution before the next step;
-                completed steps are not rolled back automatically.
+              <p className="mt-1 text-sm text-slate-600">
+                {progress.status === 'scheduled' ? `Read-only follow-up scheduled${progress.scheduled_at ? ` for ${new Date(progress.scheduled_at).toLocaleString()}` : ''}.`
+                  : progress.status === 'running' ? (progress.current_step
+                  ? `Reviewing the requested FDR information. ${progress.current_step}.`
+                  : 'Reviewing the requested FDR information.')
+                  : progress.status === 'succeeded' ? 'The planned operations have completed.'
+                    : progress.status === 'partially_completed' ? 'Some steps completed, but the full request remains incomplete.'
+                      : progress.status === 'blocked' ? 'This request cannot continue because required information is unavailable.'
+                        : progress.status === 'failed' ? 'The request could not be completed.'
+                          : progress.status === 'cancelled' ? 'The request was cancelled.' : 'Preparing the requested operation.'}
               </p>
             </div>
-            {['planned', 'confirmed', 'running'].includes(progress.status) && (
+            {['planned', 'confirmed', 'scheduled', 'running'].includes(progress.status) && (
               <button
                 onClick={() => cancel.mutate()}
                 disabled={cancel.isPending}
@@ -340,41 +369,60 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
             )}
           </div>
 
-          {progress.steps?.map((step, index) => (
-            <p className="mt-3 text-sm" key={index}>
-              Step {step.step || index + 1} ({step.tool}):{' '}
-              <span className={`font-semibold ${step.status === 'succeeded' ? 'text-green-700' : 'text-slate-700'}`}>
-                {step.status}
-              </span>
-            </p>
-          ))}
+          {(() => {
+            const done = (progress.steps || []).filter((step) => step.status === 'succeeded').length;
+            const total = Math.max(planSteps.length, progress.steps?.length || 0);
+            const percentage = progress.status === 'succeeded' ? 100
+              : Math.min(99, progress.progress_percentage ?? (total ? Math.round(done / total * 100) : 0));
+            const visibleSteps = planSteps.length
+              ? planSteps.map((step, index) => {
+                const result = (progress.steps || []).find((item) => item.step === (step.step || index + 1));
+                return { ...step, status: result?.status || (progress.current_step?.includes(`step ${index + 1} of`) ? 'running' : 'pending') };
+              })
+              : (progress.steps || []);
+            return (
+              <>
+                <div className="mt-5" aria-label="Execution progress">
+                  <div className="mb-1 flex justify-between text-sm">
+                    <span className="font-medium">{percentage}% completed</span>
+                    <span className="text-slate-500">{Math.max(0, 100 - percentage)}% remaining</span>
+                  </div>
+                  <div role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow={percentage}
+                    className="h-3 overflow-hidden rounded-full bg-slate-200">
+                    <div className="h-full rounded-full bg-indigo-700 transition-[width] duration-300"
+                      style={{ width: `${percentage}%` }} />
+                  </div>
+                </div>
+                <ol className="mt-4 space-y-2">
+                  {visibleSteps.map((step, index) => (
+                    <li className="flex items-start justify-between gap-3 rounded-lg border p-3 text-sm" key={index}>
+                      <span>{index + 1}. {taskLabel(step.tool)}</span>
+                      <span className={`shrink-0 font-semibold ${
+                        step.status === 'succeeded' ? 'text-green-700'
+                          : step.status === 'failed' ? 'text-red-700'
+                            : step.status === 'running' ? 'text-indigo-700' : 'text-slate-500'
+                      }`}>{step.status === 'succeeded' ? 'Completed' : step.status === 'running' ? 'In progress'
+                        : step.status === 'failed' ? 'Not completed' : 'Pending'}</span>
+                    </li>
+                  ))}
+                </ol>
+              </>
+            );
+          })()}
 
           {progress.result_summary && (
             (() => {
               const answerStep = progress.steps?.find((step) => step.result?.answer);
               if (!answerStep) {
-                return (
-                  <pre className="mt-3 whitespace-pre-wrap rounded bg-slate-50 p-3 text-xs font-mono text-slate-800">
-                    {progress.result_summary}
-                  </pre>
-                );
+                return <div className="prose prose-sm mt-3 max-w-none rounded bg-slate-50 p-4">
+                  <ReactMarkdown remarkPlugins={[remarkGfm]}>{progress.result_summary}</ReactMarkdown>
+                </div>;
               }
               return (
                 <div className="mt-3 rounded-lg bg-slate-50 p-4">
-                  <p className="whitespace-pre-wrap text-sm text-slate-900">{answerStep.result.answer}</p>
-                  <p className="mt-2 text-xs text-slate-500">
-                    {answerStep.result.answer_source === 'llm-grounded'
-                      ? 'LLM answer grounded in authorized database results'
-                      : 'Structured database answer; LLM unavailable or not configured'}
-                  </p>
-                  <details className="mt-3">
-                    <summary className="cursor-pointer text-xs font-semibold text-indigo-900">
-                      Show structured database result
-                    </summary>
-                    <pre className="mt-2 max-h-96 overflow-auto whitespace-pre-wrap rounded bg-white p-3 text-xs font-mono text-slate-800">
-                      {JSON.stringify(answerStep.result.data, null, 2)}
-                    </pre>
-                  </details>
+                  <div className="prose prose-sm max-w-none text-slate-900">
+                    <ReactMarkdown remarkPlugins={[remarkGfm]}>{answerStep.result.answer}</ReactMarkdown>
+                  </div>
                 </div>
               );
             })()
@@ -389,33 +437,54 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
         </article>
       )}
 
-      <h2 className="mb-3 mt-8 text-xl font-semibold">Recent commands</h2>
+      <div className="mb-3 mt-8 flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-xl font-semibold">{showAllHistory ? 'Command history · newest first' : 'Previous commands'}</h2>
+        {(historyItems.length > 0 || chatMessages.length > 1) && (
+          <button
+            type="button"
+            aria-expanded={showAllHistory}
+            onClick={() => setShowAllHistory((visible) => !visible)}
+            className="rounded-lg border border-indigo-200 px-3 py-2 text-sm font-medium text-indigo-800 hover:bg-indigo-50"
+          >
+            {showAllHistory ? 'Hide previous results' : `Show previous results (${historyItems.length})`}
+          </button>
+        )}
+      </div>
       {history.isLoading ? (
         <p>Loading command history…</p>
       ) : history.isError ? (
         <p role="alert" className="text-red-700">Could not load command history.</p>
-      ) : !history.data.length ? (
-        <p className="text-sm text-slate-500">No commands yet.</p>
+      ) : !historyItems.length ? (
+        showAllHistory ? <p className="text-sm text-slate-500">No saved command results yet.</p> : null
       ) : (
-        <div className="space-y-2">
-          {history.data.map((item) => (
+        showAllHistory && <div className="space-y-2">
+          {visibleHistoryItems.map((item) => (
             <button
               key={item.id}
-              onClick={() =>
+              onClick={() => {
+                setActive(null);
                 client
                   .get(`/commands/${item.id}`)
                   .then((r) =>
                     setProgress({
                       ...r.data,
                       command_id: item.id,
-                      queued: ['confirmed', 'running'].includes(r.data.status),
+                      queued: ['confirmed', 'scheduled', 'running'].includes(r.data.status),
                     })
                   )
-              }
-              className="flex w-full flex-wrap justify-between gap-2 rounded-lg border bg-white p-3 text-left text-sm hover:border-indigo-400"
+              }}
+              className="w-full rounded-lg border bg-white p-3 text-left text-sm hover:border-indigo-400"
             >
-              <span className="font-medium text-slate-900">{item.raw_command}</span>
-              <span className="text-xs uppercase text-slate-500">{item.status}</span>
+              <span className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-medium text-slate-900">{item.raw_command}</span>
+                <span className="text-xs uppercase text-slate-500">{item.status}</span>
+              </span>
+              <span className="mt-1 block text-xs text-slate-500">
+                {item.created_at ? new Date(item.created_at).toLocaleString() : 'Time not recorded'}
+              </span>
+              {item.result_summary && (
+                <span className="mt-2 block border-t pt-2 text-left text-slate-700">{item.result_summary}</span>
+              )}
             </button>
           ))}
         </div>

@@ -234,7 +234,7 @@ class AutomationRuleVersion(Base):
 
 class CommandExecution(Base):
     __tablename__ = 'command_executions'
-    __table_args__ = (CheckConstraint("status IN ('planned','confirmed','running','succeeded','failed','cancelled')", name='ck_command_status'),
+    __table_args__ = (CheckConstraint("status IN ('planned','confirmed','scheduled','running','awaiting_approval','partially_completed','blocked','succeeded','failed','cancelled')", name='ck_command_status'),
         UniqueConstraint('idempotency_key',name='uq_command_idempotency'),
         Index('ix_command_actor_created', 'user_id', 'created_at'))
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -248,7 +248,9 @@ class CommandExecution(Base):
     requires_confirmation: Mapped[bool] = mapped_column(Boolean, default=True)
     confirmed_by: Mapped[int | None] = mapped_column(ForeignKey('users.id'), nullable=True)
     confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    status: Mapped[str] = mapped_column(String(16), default='planned')
+    status: Mapped[str] = mapped_column(String(32), default='planned')
+    worker_lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    scheduled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
     steps: Mapped[list] = mapped_column(JSON, default=list)
     result_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)

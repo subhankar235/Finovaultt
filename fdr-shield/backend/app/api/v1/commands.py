@@ -22,6 +22,39 @@ router = APIRouter()
 COMMAND_ACTORS=require_roles(Role.INSTITUTION,Role.AICTE_OFFICIAL,Role.ADMIN)
 
 
+def _user_safe_plan(plan: dict | None) -> dict:
+    safe = dict(plan or {})
+    safe.pop('interpreter', None)
+    return safe
+
+
+def _user_safe_summary(summary: str | None, command_id: int | None = None) -> str | None:
+    """Hide technical failure details persisted by older worker versions."""
+    if not summary:
+        return summary
+    markers = (
+        'ValidationError:', 'Traceback (most recent call last)', 'Execution failed safely:',
+        'Error executing tool', 'ModuleNotFoundError:', 'ImportError:',
+    )
+    if any(marker.casefold() in summary.casefold() for marker in markers):
+        suffix = f' Please contact support with command #{command_id}.' if command_id else ''
+        return "We couldn't complete this command. Please retry." + suffix
+    return summary
+
+
+def _user_safe_steps(steps: list | None) -> list:
+    safe_steps = []
+    markers = ('ValidationError:', 'Traceback', 'Error executing tool', 'ImportError:')
+    for step in steps or []:
+        safe_step = dict(step) if isinstance(step, dict) else step
+        if isinstance(safe_step, dict) and isinstance(safe_step.get('error'), str):
+            error = safe_step['error']
+            if any(marker.casefold() in error.casefold() for marker in markers):
+                safe_step['error'] = 'This step could not be completed. Please retry or contact support.'
+        safe_steps.append(safe_step)
+    return safe_steps
+
+
 @router.post('/interpret', status_code=201)
 async def interpret_command(
     body: CommandInterpretRequest,
@@ -35,7 +68,7 @@ async def interpret_command(
     command, plan = await command_service.interpret(session,user,body.text,body.idempotency_key,
         body.conversation_id)
     if command is None:
-        return {'mode':'chat','reply':plan['reply'],'interpreter':plan['interpreter'],
+        return {'mode':'chat','reply':plan['reply'],
             'conversation_id':plan.get('conversation_id'),'message_id':plan.get('message_id')}
     from app.services.local_execution_service import run_inline_command_if_enabled
     ran_inline=await run_inline_command_if_enabled(session,command.id)
@@ -57,9 +90,9 @@ async def interpret_command(
         'plan': steps,
         'plan_hash': command.plan_hash,
         'requires_confirmation': command.requires_confirmation,
-        'queued': command.status in {'confirmed','running'},
-        'result_summary':command.result_summary,
-        'interpreter':plan.get('interpreter'),
+        'queued': command.status in {'confirmed','scheduled','running'},
+        'result_summary':_user_safe_summary(command.result_summary, command.id),
+        'scheduled_at':command.scheduled_at,
         'warnings': plan.get('warnings', []),
     }
 
@@ -76,7 +109,9 @@ async def confirm_command(
     ran_inline=await run_inline_command_if_enabled(session,command.id)
     if ran_inline: await session.refresh(command)
     return {'command_id': command.id, 'status': command.status,
-        'queued':command.status in {'confirmed','running'},'result_summary':command.result_summary}
+        'queued':command.status in {'confirmed','scheduled','running'},
+        'scheduled_at':command.scheduled_at,
+        'result_summary':_user_safe_summary(command.result_summary, command.id)}
 
 
 @router.post('/{command_id}/cancel')
@@ -114,11 +149,12 @@ async def command_history(
             'tool': (row.interpreted_plan or {}).get('tool'),
             'status': row.status,
             'requires_confirmation': row.requires_confirmation,
-            'result_summary': row.result_summary,
-            'assistant_reply':row.result_summary if (row.interpreted_plan or {}).get('mode')=='chat' else None,
-            'interpreter':(row.interpreted_plan or {}).get('interpreter'),
+            'result_summary': _user_safe_summary(row.result_summary, row.id),
+            'assistant_reply':_user_safe_summary(row.result_summary, row.id)
+                if (row.interpreted_plan or {}).get('mode')=='chat' else None,
             'created_at': row.created_at,
             'updated_at': row.updated_at,
+            'scheduled_at': row.scheduled_at,
         }
         for row in rows
     ]
@@ -136,15 +172,16 @@ async def command_detail(
     return {
         'id': command.id,
         'raw_command': command.raw_command,
-        'interpreted_plan': command.interpreted_plan,
+        'interpreted_plan': _user_safe_plan(command.interpreted_plan),
         'plan_hash': command.plan_hash,
         'authorization_result': command.authorization_result,
         'requires_confirmation': command.requires_confirmation,
         'status': command.status,
-        'steps': command.steps,
-        'result_summary': command.result_summary,
+        'steps': _user_safe_steps(command.steps),
+        'result_summary': _user_safe_summary(command.result_summary, command.id),
         'created_at': command.created_at,
         'updated_at': command.updated_at,
+        'scheduled_at': command.scheduled_at,
     }
 
 
@@ -165,12 +202,14 @@ async def command_stream(
         # Emit initial state snapshot immediately
         snapshot = {
             'status': command.status,
-            'steps': command.steps,
-            'result_summary': command.result_summary,
-            'updated_at': command.updated_at
+            'steps': _user_safe_steps(command.steps),
+            'result_summary': _user_safe_summary(command.result_summary, command.id),
+            'updated_at': command.updated_at,
+            'scheduled_at': command.scheduled_at,
         }
         yield f'event: command.progress\ndata: {json.dumps(snapshot, default=str)}\n\n'
-        if command.status in {'succeeded', 'failed', 'cancelled'}:
+        terminal_statuses = {'succeeded', 'failed', 'partially_completed', 'blocked', 'cancelled'}
+        if command.status in terminal_statuses:
             return
 
         channel = f"command:{command_id}"
@@ -195,20 +234,26 @@ async def command_stream(
                 # Heartbeat
                 yield ': heartbeat\n\n'
                 # Check if terminal status was reached in DB
-                if live_command and live_command.status in {'succeeded', 'failed', 'cancelled'}:
+                if live_command and live_command.status in terminal_statuses:
                     snap = {
                         'status': live_command.status,
-                        'steps': live_command.steps,
-                        'result_summary': live_command.result_summary,
-                        'updated_at': live_command.updated_at
+                        'steps': _user_safe_steps(live_command.steps),
+                        'result_summary': _user_safe_summary(live_command.result_summary, live_command.id),
+                        'updated_at': live_command.updated_at,
+                        'scheduled_at': live_command.scheduled_at,
                     }
                     yield f'event: command.progress\ndata: {json.dumps(snap, default=str)}\n\n'
                     return
                 continue
 
             # Stream event from pub/sub
-            yield f'event: {event.event_type}\ndata: {json.dumps(event.payload, default=str)}\n\n'
-            if event.payload.get('status') in {'succeeded', 'failed', 'cancelled'}:
+            payload = dict(event.payload)
+            if 'result_summary' in payload:
+                payload['result_summary'] = _user_safe_summary(payload['result_summary'], command_id)
+            if 'steps' in payload:
+                payload['steps'] = _user_safe_steps(payload['steps'])
+            yield f'event: {event.event_type}\ndata: {json.dumps(payload, default=str)}\n\n'
+            if event.payload.get('status') in terminal_statuses:
                 return
 
     return StreamingResponse(

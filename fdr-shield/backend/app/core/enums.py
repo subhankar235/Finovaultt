@@ -70,6 +70,19 @@ class ExecutionState(str, Enum):
     COMPLETED = 'completed'
 
 
+class CommandStatus(str, Enum):
+    PLANNED = 'planned'
+    CONFIRMED = 'confirmed'
+    SCHEDULED = 'scheduled'
+    RUNNING = 'running'
+    AWAITING_APPROVAL = 'awaiting_approval'
+    PARTIALLY_COMPLETED = 'partially_completed'
+    BLOCKED = 'blocked'
+    SUCCEEDED = 'succeeded'
+    FAILED = 'failed'
+    CANCELLED = 'cancelled'
+
+
 class AuthorizationState(str, Enum):
     NOT_REQUIRED = 'not_required'
     PENDING = 'pending'

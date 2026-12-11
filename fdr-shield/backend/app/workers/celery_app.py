@@ -27,6 +27,7 @@ def run_async_task(coroutine):
 celery_app.conf.beat_schedule={
     'daily-maturity-scan':{'task':'app.workers.tasks_maturity.scan_maturities','schedule':crontab(hour=2,minute=0)},
     'dispatch-transactional-outbox':{'task':'app.workers.tasks_workflow.dispatch_outbox','schedule':30.0},
+    'recover-expired-command-leases':{'task':'app.workers.tasks_commands.recover_expired_commands','schedule':30.0},
     'recover-expired-workflow-leases':{'task':'app.workers.tasks_workflow.recover_expired_leases','schedule':30.0},
     'capture-operations-ml-snapshot':{'task':'app.workers.tasks_ml.capture_operations_snapshot','schedule':900.0},
     'reconcile-stale-internal-training-jobs':{'task':'app.workers.tasks_ml.reconcile_stale_training_jobs','schedule':300.0},
