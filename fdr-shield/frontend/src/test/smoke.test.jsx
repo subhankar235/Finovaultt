@@ -83,6 +83,27 @@ describe('NidhiTrack UI smoke tests', () => {
     expect(screen.queryByText(/Execution plan · Tool:/)).not.toBeInTheDocument();
   });
 
+  it('disables a Command Center write confirmation once the command is queued', async () => {
+    client.get.mockResolvedValue({ data: [] });
+    client.post.mockImplementation((url) => url === '/commands/interpret'
+      ? Promise.resolve({ data: {
+        mode: 'action', command_id: 12, status: 'planned', plan_hash: 'plan-hash',
+        requires_confirmation: true, queued: false,
+        plan: [{ step: 1, tool: 'pause_case', resolved_targets: [{ fdr_id: 7, fdr_number: 'FDR-7' }],
+          effect_summary: 'Pause FDR-7', requires_confirmation: true }],
+      } })
+      : Promise.resolve({ data: { command_id: 12, status: 'confirmed', queued: true } }));
+    renderWithQueryClient(<MemoryRouter><CommandCenter/></MemoryRouter>);
+    fireEvent.change(screen.getByLabelText('Ask a question or describe an FDR task'), {
+      target: { value: 'Pause FDR-7' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Confirm and execute' }));
+    const queued = await screen.findByRole('button', { name: 'Command queued' });
+    expect(queued).toBeDisabled();
+    expect(client.post).toHaveBeenCalledTimes(2);
+  });
+
   it('renders grounded FDR answers and keeps structured database evidence available', async () => {
     client.get.mockImplementation((url) => {
       if (url === '/commands') return Promise.resolve({ data: [{

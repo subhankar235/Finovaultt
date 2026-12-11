@@ -150,6 +150,9 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
   const targets = firstStep.resolved_targets || active?.plan?.resolved_targets || [];
   const effectSummary = firstStep.effect_summary || active?.plan?.effect_summary;
   const toolName = firstStep.tool || active?.plan?.tool || active?.plan?.intent;
+  const confirmedCommandStatus = active?.command_id === progress?.command_id &&
+    ['confirmed','running','succeeded','failed','cancelled'].includes(progress?.status)
+    ? progress.status : null;
 
   return (
     <section>
@@ -262,10 +265,14 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
           {active.requires_confirmation ? (
             <button
               onClick={() => confirm.mutate()}
-              disabled={confirm.isPending}
+              disabled={confirm.isPending || Boolean(confirmedCommandStatus)}
               className="mt-4 rounded-lg bg-indigo-950 px-4 py-2 font-semibold text-white disabled:opacity-50"
             >
-              {confirm.isPending ? 'Confirming…' : 'Confirm and execute'}
+              {confirm.isPending ? 'Confirming…' : confirmedCommandStatus === 'confirmed' ? 'Command queued'
+                : confirmedCommandStatus === 'running' ? 'Command running'
+                  : confirmedCommandStatus === 'succeeded' ? 'Command completed'
+                    : confirmedCommandStatus === 'failed' ? 'Command failed'
+                      : confirmedCommandStatus === 'cancelled' ? 'Command cancelled' : 'Confirm and execute'}
             </button>
           ) : (
             <p className={`mt-4 rounded p-3 text-sm ${active.status==='succeeded'?'bg-green-50 text-green-900':active.status==='failed'?'bg-red-50 text-red-900':'bg-blue-50 text-blue-900'}`}>

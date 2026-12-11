@@ -20,7 +20,7 @@ export default function SplitViewer({ fileUrl, fdr, report }) {
   const extractionMissing = ocr.confidence > 0 ? 'Not extracted' : 'OCR unavailable';
   const bankMissing = {
     unsupported_bank: 'Not checked (not in demo gateway)',
-    no_match: 'No record in local demo fixtures',
+    no_match: 'No record in configured demo fixtures',
     gateway_unavailable: 'Gateway unavailable',
     matched: 'Not returned',
   }[bank.verification_status] || (ocr.confidence > 0 ? 'Not checked' : 'Not run: OCR unavailable');
