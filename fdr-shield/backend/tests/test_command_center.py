@@ -1,4 +1,5 @@
 import asyncio
+import json
 from datetime import date, timedelta
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker,create_async_engine
@@ -59,6 +60,70 @@ def test_command_interpreter_allowlists_intents_scopes_case_refs_and_confirms_wr
             fdr.status='verified'
             with pytest.raises(InvalidStateTransition,match='PLAN_CHANGED'):
                 await confirm(session,official,command.id,command.plan_hash)
+        await engine.dispose()
+    asyncio.run(run())
+
+
+def test_natural_language_multitool_plan_is_validated_confirmed_and_executes_only_registered_tools(monkeypatch):
+    from app.services import command_service
+
+    async def run():
+        engine=create_async_engine('sqlite+aiosqlite:///:memory:',poolclass=StaticPool,
+            connect_args={'check_same_thread':False})
+        factory=async_sessionmaker(engine,expire_on_commit=False)
+        async with engine.begin() as conn: await conn.run_sync(Base.metadata.create_all)
+        async with factory() as session:
+            institution=Institution(aicte_id='AICTE-MULTI-1',name='Multi College',state='Delhi',
+                head_name='Principal',contact_email='multi@example.test',contact_phone='9000000041',
+                status='active')
+            session.add(institution);await session.flush()
+            official=User(email='multi-official@example.test',full_name='Official',password_hash='x',
+                role=Role.AICTE_OFFICIAL.value,status='active',is_active=True)
+            session.add(official);await session.flush()
+            fdr=FDR(institution_id=institution.id,fdr_number='FDR-MULTI-1',bank_name='SBI',
+                branch='Main',amount=1000,issue_date=date.today(),
+                maturity_date=date.today()+timedelta(days=20),status='renewal_required',
+                lifecycle_state='renewal_required',trust_badge='self_declared',
+                declared_data={},is_synthetic=False)
+            session.add(fdr);await session.flush()
+            session.add(WorkflowInstance(fdr_id=fdr.id,institution_id=institution.id,
+                workflow_version='fdr-case-v1',execution_version=1,
+                lifecycle_state='renewal_required',execution_state='waiting_event',
+                authorization_state='not_required'))
+            await session.commit()
+
+            text='Find deposits expiring soon and prepare reminders for them'
+            raw_plan=json.dumps({
+                'actions':[
+                    {'tool':'find_fdrs','args':{'days':30}},
+                    {'tool':'prepare_reminders','args':{'days':30,'state':'renewal_required'}},
+                ],
+                'confidence':0.98,
+            })
+            parsed=command_service._parse_llm_actions(raw_plan,Role.AICTE_OFFICIAL.value)
+            assert len(parsed)==2
+            with pytest.raises(ValueError,match='registered tool'):
+                command_service._parse_llm_actions(json.dumps({
+                    'actions':[{'tool':'execute_arbitrary_sql','args':{}}],
+                    'confidence':1,
+                }),Role.AICTE_OFFICIAL.value)
+            async def multi_interpret(*args,**kwargs):
+                return parsed,'llm-structured-groq'
+            monkeypatch.setattr(command_service,'_interpret_text',multi_interpret)
+            command,plan=await command_service.interpret(
+                session,official,text,'multi-tool-plan-key-0001','multi-tool-plan-conversation')
+            assert command.status=='planned'
+            assert command.requires_confirmation is True
+            assert [step['tool'] for step in plan['steps']]==['find_fdrs','prepare_reminders']
+            assert plan['steps'][0]['resolved_targets'][0]['fdr_number']=='FDR-MULTI-1'
+
+            await command_service.confirm(session,official,command.id,command.plan_hash)
+            await command_service.execute(session,command.id)
+            assert command.status=='succeeded'
+            assert len(command.steps)==2
+            assert command.steps[1]['result']['drafts_prepared']==1
+            assert command.steps[1]['result']['drafts'][0]['status']=='draft_not_sent'
+            assert 'no messages were sent' in command.steps[1]['result']['note'].lower()
         await engine.dispose()
     asyncio.run(run())
 
@@ -172,8 +237,8 @@ def test_command_interpreter_uses_configured_llm_and_parses_structured_intent(mo
         async def __aenter__(self): return self
         async def __aexit__(self, *args): pass
         async def post(self, url, json, headers):
-            assert url == 'http://ollama/v1/chat/completions'
-            assert json['model'] == 'qwen2.5:3b'
+            assert url == 'https://groq.test/v1/chat/completions'
+            assert json['model'] == 'test-groq-model'
             assert headers['Authorization'] == 'Bearer test-token'
             assert 'response_format' not in json
             assert '"find_maturing"' in json['messages'][0]['content']
@@ -182,17 +247,16 @@ def test_command_interpreter_uses_configured_llm_and_parses_structured_intent(mo
 
     monkeypatch.setattr(service, 'get_settings', lambda: SimpleNamespace(
         command_llm_enabled=True,
-        command_llm_api_url='http://ollama/v1/chat/completions',
-        command_llm_api_key='test-token',
-        ollama_api_key='ocr-only-token',
-        command_llm_model='qwen2.5:3b',
-        command_llm_timeout=3,
+        command_llm_groq_api_url='https://groq.test/v1/chat/completions',
+        command_llm_groq_api_key='test-token',
+        command_llm_groq_model='test-groq-model',
+        command_llm_provider_timeout=3,
     ))
     monkeypatch.setattr(service.httpx, 'AsyncClient', Client)
     parsed, interpreter = asyncio.run(_interpret_text('Find FDRs maturing in 45 days'))
     assert parsed.intent == 'find_maturing'
     assert parsed.args == {'days': 45}
-    assert interpreter == 'llm-structured'
+    assert interpreter == 'llm-structured-groq'
 
 
 def test_llm_tool_catalog_is_built_from_registered_tools_and_role_permissions():
@@ -207,7 +271,7 @@ def test_llm_tool_catalog_is_built_from_registered_tools_and_role_permissions():
     assert 'get_fdr_details' in institution and 'recheck_document' not in institution
 
 
-def test_ollama_command_response_fences_and_common_intent_aliases_are_normalized(monkeypatch):
+def test_provider_response_fences_and_common_intent_aliases_are_normalized(monkeypatch):
     from types import SimpleNamespace
     import app.services.command_service as service
 
@@ -224,12 +288,12 @@ def test_ollama_command_response_fences_and_common_intent_aliases_are_normalized
         async def post(self,*args,**kwargs): return Response()
 
     monkeypatch.setattr(service,'get_settings',lambda:SimpleNamespace(command_llm_enabled=True,
-        command_llm_api_url='https://ollama.test/v1/chat/completions',command_llm_api_key='test-key',
-        command_llm_model='gemma4:31b',command_llm_timeout=5))
+        command_llm_groq_api_url='https://groq.test/v1/chat/completions',
+        command_llm_groq_api_key='test-key', command_llm_groq_model='test-model',command_llm_provider_timeout=5))
     monkeypatch.setattr(service.httpx,'AsyncClient',Client)
     parsed,source=asyncio.run(service._interpret_text('Find FDRs maturing within 45 days'))
     assert parsed.intent=='find_maturing' and parsed.args=={'days':45}
-    assert source=='llm-structured'
+    assert source=='llm-structured-groq'
 
 
 def test_command_interpreter_falls_back_when_llm_is_unconfigured_or_offline(monkeypatch):
@@ -237,14 +301,14 @@ def test_command_interpreter_falls_back_when_llm_is_unconfigured_or_offline(monk
     import httpx
     import app.services.command_service as service
 
-    configured = SimpleNamespace(command_llm_enabled=True, command_llm_api_url='',
-        command_llm_api_key='', command_llm_model='', command_llm_timeout=1)
+    configured = SimpleNamespace(command_llm_enabled=True, command_llm_provider_timeout=1)
     monkeypatch.setattr(service, 'get_settings', lambda: configured)
     parsed, interpreter = asyncio.run(_interpret_text('Find FDRs maturing in 45 days'))
     assert parsed.intent == 'find_maturing' and interpreter == 'deterministic-allowlist-v1'
 
-    configured.command_llm_api_url = 'http://unavailable/v1/chat/completions'
-    configured.command_llm_model = 'model'
+    configured.command_llm_groq_api_url = 'http://unavailable/v1/chat/completions'
+    configured.command_llm_groq_api_key = 'test-key'
+    configured.command_llm_groq_model = 'model'
 
     class Client:
         def __init__(self, timeout): pass
@@ -723,8 +787,8 @@ def test_chat_reply_uses_configured_llm_without_structured_output(monkeypatch):
         async def __aenter__(self): return self
         async def __aexit__(self,*args): pass
         async def post(self,url,json,headers):
-            assert url=='https://ollama.test/v1/chat/completions'
-            assert json['model']=='gemma4:31b'
+            assert url=='https://groq.test/v1/chat/completions'
+            assert json['model']=='test-model'
             assert headers['Authorization']=='Bearer test-key'
             assert 'response_format' not in json
             assert 'never infer case-specific facts' in json['messages'][0]['content']
@@ -736,15 +800,60 @@ def test_chat_reply_uses_configured_llm_without_structured_output(monkeypatch):
             return Response()
 
     monkeypatch.setattr(service,'get_settings',lambda:SimpleNamespace(
-        command_llm_enabled=True,command_llm_api_url='https://ollama.test/v1/chat/completions',
-        command_llm_api_key='test-key',command_llm_model='gemma4:31b',command_llm_timeout=4))
+        command_llm_enabled=True,command_llm_groq_api_url='https://groq.test/v1/chat/completions',
+        command_llm_groq_api_key='test-key',command_llm_groq_model='test-model',command_llm_provider_timeout=4))
     monkeypatch.setattr(service.httpx,'AsyncClient',Client)
     reply,source=asyncio.run(service.generate_command_chat_reply('Hello','fallback',[
         {'role':'user','content':'Earlier followup: FDR-42'},
         {'role':'assistant','content':'Previous assistant chat context.'},
     ]))
     assert reply=='Hello! I can help with FDR questions.'
-    assert source=='llm-chat'
+    assert source=='llm-chat-groq'
+
+
+def test_llm_provider_chain_falls_through_in_priority_order(monkeypatch):
+    from types import SimpleNamespace
+    import app.services.llm_service as service
+
+    calls = []
+    class Response:
+        def __init__(self, status, content='A real provider answer'):
+            self.status, self.content = status, content
+        def raise_for_status(self):
+            if self.status >= 400:
+                request = httpx.Request('POST', 'https://provider.test/chat')
+                response = httpx.Response(self.status, request=request)
+                raise httpx.HTTPStatusError('provider error', request=request, response=response)
+        def json(self):
+            return {'choices': [{'message': {'content': self.content}}]}
+
+    class Client:
+        def __init__(self, timeout): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *args): pass
+        async def post(self, url, json, headers):
+            calls.append((url, json['model']))
+            return Response(429 if 'groq' in url else 200)
+
+    import httpx
+    config = SimpleNamespace(
+        command_llm_enabled=True, command_llm_provider_timeout=2,
+        command_llm_groq_api_url='https://groq.test/chat', command_llm_groq_api_key='g',
+        command_llm_groq_model='groq-model',
+        command_llm_gemini_api_url='https://gemini.test/chat', command_llm_gemini_api_key='m',
+        command_llm_gemini_model='gemini-model',
+        command_llm_openrouter_api_url='https://openrouter.test/chat',
+        command_llm_openrouter_api_key='o', command_llm_openrouter_model='router-model',
+    )
+    monkeypatch.setattr(service, 'get_settings', lambda: config)
+    monkeypatch.setattr(service.httpx, 'AsyncClient', Client)
+    reply, source = asyncio.run(service.generate_command_chat_reply('Hi', 'no answer'))
+    assert reply == 'A real provider answer'
+    assert source == 'llm-chat-gemini'
+    assert calls == [
+        ('https://groq.test/chat', 'groq-model'),
+        ('https://gemini.test/chat', 'gemini-model'),
+    ]
 
 
 def test_chat_reply_reports_provider_http_status_without_logging_credentials(monkeypatch, caplog):
@@ -762,15 +871,16 @@ def test_chat_reply_reports_provider_http_status_without_logging_credentials(mon
             raise httpx.HTTPStatusError('Unauthorized', request=request, response=response)
 
     monkeypatch.setattr(service, 'get_settings', lambda: SimpleNamespace(
-        command_llm_enabled=True, command_llm_api_url='https://ollama.test/v1/chat/completions',
-        command_llm_api_key='test-key', command_llm_model='gemma4:31b', command_llm_timeout=4,
+        command_llm_enabled=True, command_llm_groq_api_url='https://groq.test/v1/chat/completions',
+        command_llm_groq_api_key='test-key', command_llm_groq_model='test-model', command_llm_provider_timeout=4,
     ))
     monkeypatch.setattr(service.httpx, 'AsyncClient', Client)
     reply, source = asyncio.run(service.generate_command_chat_reply('Hello', 'fallback'))
 
-    assert reply == 'fallback'
-    assert source == 'deterministic-chat-fallback'
-    assert 'HTTP 401 from ollama.test' in caplog.text
+    assert 'rejected the API key or model access' in reply
+    assert 'No assistant answer was generated' in reply
+    assert source == 'llm-provider-error'
+    assert 'provider groq returned HTTP 401' in caplog.text
     assert 'test-key' not in caplog.text
 
 
@@ -796,8 +906,8 @@ def test_grounded_assistant_reply_uses_tool_result_with_configured_llm(monkeypat
         async def __aenter__(self): return self
         async def __aexit__(self, *args): pass
         async def post(self, url, json, headers):
-            assert url == 'http://ollama/v1/chat/completions'
-            assert json['model'] == 'qwen2.5:3b'
+            assert url == 'https://groq.test/v1/chat/completions'
+            assert json['model'] == 'test-groq-model'
             assert headers['Authorization'] == 'Bearer test-token'
             assert 'awaiting_official_decision' in json['messages'][1]['content']
             assert 'what should I do' in json['messages'][1]['content']
@@ -805,11 +915,10 @@ def test_grounded_assistant_reply_uses_tool_result_with_configured_llm(monkeypat
 
     monkeypatch.setattr(service, 'get_settings', lambda: SimpleNamespace(
         command_llm_enabled=True,
-        command_llm_api_url='http://ollama/v1/chat/completions',
-        command_llm_api_key='test-token',
-        ollama_api_key='ocr-only-token',
-        command_llm_model='qwen2.5:3b',
-        command_llm_timeout=4,
+        command_llm_groq_api_url='https://groq.test/v1/chat/completions',
+        command_llm_groq_api_key='test-token',
+        command_llm_groq_model='test-groq-model',
+        command_llm_provider_timeout=4,
     ))
     monkeypatch.setattr(service.httpx, 'AsyncClient', Client)
     result = asyncio.run(service.generate_grounded_reply(
@@ -830,8 +939,8 @@ def test_grounded_assistant_reply_falls_back_when_provider_is_unavailable(monkey
         async def post(self, *args, **kwargs): raise httpx.ConnectError('provider offline')
 
     monkeypatch.setattr(service, 'get_settings', lambda: SimpleNamespace(
-        command_llm_enabled=True, command_llm_api_url='http://unavailable/v1/chat/completions',
-        command_llm_api_key='', command_llm_model='model', command_llm_timeout=1,
+        command_llm_enabled=True, command_llm_groq_api_url='http://unavailable/v1/chat/completions',
+        command_llm_groq_api_key='test-key', command_llm_groq_model='model', command_llm_provider_timeout=1,
     ))
     monkeypatch.setattr(service.httpx, 'AsyncClient', Client)
     result = asyncio.run(service.generate_grounded_reply(

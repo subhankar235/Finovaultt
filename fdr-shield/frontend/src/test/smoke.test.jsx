@@ -104,6 +104,30 @@ describe('NidhiTrack UI smoke tests', () => {
     expect(client.post).toHaveBeenCalledTimes(2);
   });
 
+  it('shows each registered action and its effects in a composed Command Center plan', async () => {
+    client.get.mockResolvedValue({ data: [] });
+    client.post.mockResolvedValueOnce({ data: {
+      mode: 'action', command_id: 24, status: 'planned', plan_hash: 'multi-plan',
+      interpreter: 'llm-structured-groq', requires_confirmation: true,
+      plan: [
+        { step: 1, tool: 'find_fdrs', resolved_targets: [{ fdr_id: 5, fdr_number: 'FDR-5' }],
+          effect_summary: 'Find deposits maturing within 30 days.', requires_confirmation: false },
+        { step: 2, tool: 'prepare_reminders', resolved_targets: [{ fdr_id: 5, fdr_number: 'FDR-5' }],
+          effect_summary: 'Prepare reminder drafts; no messages are sent.', requires_confirmation: true },
+      ],
+    } });
+    renderWithQueryClient(<MemoryRouter><CommandCenter/></MemoryRouter>);
+    fireEvent.change(screen.getByLabelText('Ask a question or describe an FDR task'), {
+      target: { value: 'Find deposits maturing soon and prepare reminders' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    expect(await screen.findByText('Step 1: find_fdrs')).toBeInTheDocument();
+    expect(screen.getByText('Step 2: prepare_reminders')).toBeInTheDocument();
+    expect(screen.getByText('Plan source: configured LLM')).toBeInTheDocument();
+    expect(screen.getByText('Prepare reminder drafts; no messages are sent.')).toBeInTheDocument();
+    expect(screen.getAllByText('FDR-5', { exact: false })).toHaveLength(2);
+  });
+
   it('renders grounded FDR answers and keeps structured database evidence available', async () => {
     client.get.mockImplementation((url) => {
       if (url === '/commands') return Promise.resolve({ data: [{

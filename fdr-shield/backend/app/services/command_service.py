@@ -94,6 +94,45 @@ def _parse_llm_intent(content: str) -> CommandIntentModel:
     return CommandIntentModel.model_validate(payload)
 
 
+def _parse_llm_actions(content: str, actor_role: str | None):
+    """Validate either one legacy intent or a short sequence of registered tools."""
+    cleaned = content.strip()
+    if cleaned.startswith('```'):
+        cleaned = cleaned.split('\n', 1)[1] if '\n' in cleaned else cleaned[3:]
+        if cleaned.rstrip().endswith('```'):
+            cleaned = cleaned.rstrip()[:-3].strip()
+    payload = json.loads(cleaned)
+    if not isinstance(payload, dict) or 'actions' not in payload:
+        return _parse_llm_intent(content)
+    if set(payload) - {'actions', 'confidence'}:
+        raise ValueError('Command plan contains unsupported top-level fields.')
+    actions = payload['actions']
+    confidence = payload.get('confidence', 1.0)
+    if not isinstance(actions, list) or not 1 <= len(actions) <= 5:
+        raise ValueError('A command plan must contain between one and five actions.')
+    role_tools = {item['tool'] for item in _registered_tool_catalog(actor_role)}
+    validated = []
+    for index, action in enumerate(actions):
+        if not isinstance(action, dict) or set(action) - {'tool', 'args'}:
+            raise ValueError(f'Command action {index + 1} has an invalid shape.')
+        tool_name = action.get('tool')
+        if not isinstance(tool_name, str) or tool_name not in TOOLS or tool_name not in role_tools:
+            raise ValueError(f'Command action {index + 1} is not an available registered tool.')
+        typed_args = TOOLS[tool_name].args_model.model_validate(action.get('args') or {})
+        canonical_intent = next(
+            (key.lower() for key, registered in INTENT_TO_TOOL.items()
+             if key.isupper() and registered == tool_name),
+            tool_name,
+        )
+        validated.append({
+            'intent': canonical_intent,
+            'tool': tool_name,
+            'args': typed_args.model_dump(),
+            'confidence': confidence,
+        })
+    return validated
+
+
 def _validate_offline_intent(text: str) -> CommandIntentModel:
     """Normalize deterministic parser output through the same validated intent path."""
     return _parse_llm_intent(json.dumps(_parse_offline(text)))
@@ -248,13 +287,11 @@ async def _interpret_text(text: str, conversation: list[dict] | None = None,
     if not settings.command_llm_enabled:
         return _validate_offline_intent(text), 'deterministic-allowlist-v1'
 
-    if not settings.command_llm_api_url or not settings.command_llm_model:
+    from app.services.llm_service import command_llm_providers, request_command_llm
+    providers = command_llm_providers(settings)
+    if not providers:
         logger.info('Command LLM is enabled but not configured; using deterministic interpreter.')
         return _validate_offline_intent(text), 'deterministic-allowlist-v1'
-
-    headers = {'Content-Type': 'application/json'}
-    if settings.command_llm_api_key:
-        headers['Authorization'] = f'Bearer {settings.command_llm_api_key}'
 
     schema = CommandIntentModel.model_json_schema()
     schema_text = json.dumps(schema, separators=(',', ':'))
@@ -262,17 +299,20 @@ async def _interpret_text(text: str, conversation: list[dict] | None = None,
     tool_catalog=json.dumps(available_tools,separators=(',',':'))
     # Prompt-injection defense: user command in distinct delimited block
     body = {
-        'model': settings.command_llm_model,
         'temperature': 0,
         'messages': [
             {
                 'role': 'system',
                 'content': (
                     "You are the AICTE FDR Portal Natural-Language Command Interpreter.\n"
-                    "Return only one JSON object matching this schema exactly; do not use markdown fences:\n"
+                    "Return only one JSON object and no markdown fences. A single tool may use this schema:\n"
                     f"{schema_text}\n"
                     "These are the registered tools currently available to this authenticated role; do not invent tools:\n"
                     f"{tool_catalog}\n"
+                    "For a request that needs multiple operations, return {\"actions\":[{\"tool\":\"registered_tool_name\","
+                    "\"args\":{}},...],\"confidence\":0.0}. Use at most five actions, in execution order. "
+                    "Each action must be from the tool catalog and use only its typed arguments. "
+                    "Do not repeat an operation or add a step that is not needed for the user's request.\n"
                     "Use only an intent and arguments allowed by the schema. For find_maturing use args.days "
                     "as an integer. Never invent an intent or FDR reference.\n"
                     "For read-only questions about one FDR's stored details, verification observations, "
@@ -306,25 +346,20 @@ async def _interpret_text(text: str, conversation: list[dict] | None = None,
         ]
     }
 
-    try:
-        async with httpx.AsyncClient(timeout=settings.command_llm_timeout) as client:
-            response = await client.post(settings.command_llm_api_url, json=body, headers=headers)
-            response.raise_for_status()
-        content = response.json()['choices'][0]['message']['content']
-        parsed = _parse_llm_intent(content)
-        if parsed.confidence < 0.60:
+    def validate_intent(content):
+        parsed = _parse_llm_actions(content, actor_role)
+        confidence = min((action['confidence'] for action in parsed), default=1.0) \
+            if isinstance(parsed, list) else parsed.confidence
+        if confidence < 0.60:
             raise ValueError('LLM intent confidence is below the acceptance threshold.')
-        return parsed, 'llm-structured'
-    except httpx.HTTPStatusError as exc:
-        logger.warning(
-            'Command LLM returned HTTP %s from %s; falling back to deterministic interpreter.',
-            exc.response.status_code,
-            exc.request.url.host,
-        )
-        return _validate_offline_intent(text), 'deterministic-allowlist-v1'
-    except Exception as exc:
-        logger.warning('LLM interpretation failed safely; falling back to offline parser (%s).', type(exc).__name__)
-        return _validate_offline_intent(text), 'deterministic-allowlist-v1'
+        return parsed
+
+    parsed, provider, error = await request_command_llm(settings, body, parse=validate_intent)
+    if parsed is not None:
+        return parsed, f'llm-structured-{provider}'
+    logger.warning('All configured command LLM providers failed validation; using allowlist parser (%s).',
+                   error[1] if error else 'not-configured')
+    return _validate_offline_intent(text), 'deterministic-allowlist-v1'
 
 
 async def _validate_state_snapshot(session: AsyncSession, actor: User, plan: dict) -> None:
@@ -469,57 +504,69 @@ async def interpret(session: AsyncSession, actor: User, text: str, idempotency_k
                 {'conversation_id':[None,conversation_id],'interpreter':[None,chat_interpreter]},actor_type='user')
             return None,{'mode':'chat','reply':reply,'interpreter':chat_interpreter,
                 'conversation_id':conversation_id,'message_id':chat_row.id}
-    parsed = parsed_model.model_dump()
-    intent_raw = parsed['intent']
-    canonical_intent = intent_raw.lower()
-    tool_name = INTENT_TO_TOOL.get(canonical_intent) or INTENT_TO_TOOL.get(intent_raw)
-    if not tool_name or tool_name not in TOOLS:
-        raise InvalidStateTransition('Unsupported command intent.')
-
-    tool: ToolDefinition = TOOLS[tool_name]
-
-    # Authorization and role validation
-    _authorize_tool(actor,tool)
-
-    # Typed argument validation
-    try:
-        typed_args = tool.args_model.model_validate(parsed.get('args', {}))
-    except Exception as exc:
-        raise InvalidStateTransition(f'Invalid arguments for tool {tool_name}: {exc}')
-
-    # Server-side entity resolution & Dry-run plan preview
-    preview_res = await tool.preview(session, actor, typed_args)
-    targets = preview_res.get('targets', [])
-    snapshot = preview_res.get('snapshot', [])
-    effect_summary = preview_res.get('effect_summary', '')
-    warnings = preview_res.get('warnings', [])
-
-    # Check confirmation requirement
-    requires_confirmation = tool.confirmation_check(typed_args.model_dump(), targets)
-
-    # Step plan structure conforming to Step 9.4 contract
-    steps = [{
-        'step': 1,
-        'tool': tool_name,
-        'resolved_targets': targets,
-        'effect_summary': effect_summary,
-        'requires_confirmation': requires_confirmation,
-    }]
+    requested_actions = parsed_model if isinstance(parsed_model, list) else [parsed_model.model_dump()]
+    steps = []
+    action_plans = []
+    all_targets = []
+    all_snapshots = []
+    all_warnings = []
+    for step_no, action in enumerate(requested_actions, 1):
+        parsed = action if isinstance(action, dict) else action.model_dump()
+        intent_raw = parsed['intent']
+        canonical_intent = intent_raw.lower()
+        tool_name = parsed.get('tool') or INTENT_TO_TOOL.get(canonical_intent) or INTENT_TO_TOOL.get(intent_raw)
+        if not tool_name or tool_name not in TOOLS:
+            raise InvalidStateTransition('Unsupported command intent.')
+        tool: ToolDefinition = TOOLS[tool_name]
+        _authorize_tool(actor, tool)
+        try:
+            typed_args = tool.args_model.model_validate(parsed.get('args', {}))
+        except Exception as exc:
+            raise InvalidStateTransition(f'Invalid arguments for tool {tool_name}: {exc}')
+        preview_res = await tool.preview(session, actor, typed_args)
+        targets = preview_res.get('targets', [])
+        snapshot = preview_res.get('snapshot', [])
+        effect_summary = preview_res.get('effect_summary', '')
+        warnings = preview_res.get('warnings', [])
+        needs_confirmation = tool.confirmation_check(typed_args.model_dump(), targets)
+        steps.append({
+            'step': step_no, 'tool': tool_name, 'resolved_targets': targets,
+            'effect_summary': effect_summary, 'requires_confirmation': needs_confirmation,
+        })
+        action_plans.append({
+            'step': step_no, 'intent': canonical_intent, 'tool': tool_name,
+            'args': typed_args.model_dump(), 'resolved_targets': targets,
+            'result_metadata': preview_res.get('result_metadata', {}),
+            'state_snapshot': snapshot, 'warnings': warnings,
+        })
+        all_targets.extend(targets)
+        all_snapshots.extend(snapshot)
+        all_warnings.extend(warnings)
+    first_action = action_plans[0]
+    tool_name = first_action['tool']
+    canonical_intent = first_action['intent']
+    requires_confirmation = any(step['requires_confirmation'] for step in steps)
+    effect_summary = ' '.join(step['effect_summary'] for step in steps if step['effect_summary'])
 
     plan = {
         'interpreter': interpreter,
         'conversation_id':conversation_id,
-        'confidence': parsed.get('confidence', 1.0),
+        'confidence': min(
+            (action.get('confidence', 1.0) if isinstance(action, dict)
+             else action.confidence for action in requested_actions),
+            default=1.0,
+        ),
         'intent': canonical_intent,
         'tool': tool_name,
-        'args': typed_args.model_dump(),
-        'resolved_targets': targets,
-        'result_metadata': preview_res.get('result_metadata', {}),
-        'state_snapshot': snapshot,
+        'args': first_action['args'],
+        'actions': action_plans,
+        'resolved_targets': all_targets,
+        'result_metadata': first_action['result_metadata'],
+        'state_snapshot': all_snapshots,
         'effect_summary': effect_summary,
         'requires_confirmation': requires_confirmation,
         'steps': steps,
-        'warnings': warnings,
+        'warnings': all_warnings,
     }
     digest = _plan_hash(plan)
 
@@ -542,7 +589,8 @@ async def interpret(session: AsyncSession, actor: User, text: str, idempotency_k
 
     await record(
         session, actor.id, 'command', command.id, 'COMMAND_PLANNED', '',
-        {'intent': [None, canonical_intent], 'tool': [None, tool_name], 'plan_hash': [None, digest]},
+        {'intent': [None, canonical_intent], 'tool': [None, tool_name],
+         'action_count': [None, len(action_plans)], 'plan_hash': [None, digest]},
         actor_type='user'
     )
 
@@ -568,10 +616,14 @@ async def confirm(session: AsyncSession, actor: User, command_id: int, plan_hash
         raise InvalidStateTransition('PLAN_CHANGED: command plan is stale or plan_hash does not match; re-interpret before confirmation.')
 
     plan=command.interpreted_plan or {}
-    tool_name=plan.get('tool') or INTENT_TO_TOOL.get(plan.get('intent'))
-    if not tool_name or tool_name not in TOOLS:
-        raise InvalidStateTransition('Tool is not in the server allowlist.')
-    _authorize_tool(actor,TOOLS[tool_name])
+    planned_actions = plan.get('actions') or [{
+        'tool': plan.get('tool') or INTENT_TO_TOOL.get(plan.get('intent')),
+    }]
+    for action in planned_actions:
+        tool_name = action.get('tool')
+        if not tool_name or tool_name not in TOOLS:
+            raise InvalidStateTransition('Tool is not in the server allowlist.')
+        _authorize_tool(actor, TOOLS[tool_name])
 
     # Revalidate case state drift at confirmation time
     await _validate_state_snapshot(session, actor, plan)
@@ -639,18 +691,32 @@ async def execute(session: AsyncSession, command_id: int) -> None:
         return
 
     plan = command.interpreted_plan or {}
-    tool_name = plan.get('tool') or INTENT_TO_TOOL.get(plan.get('intent'))
-    if not tool_name or tool_name not in TOOLS:
-        await fail_before_execution('Tool is not in the server allowlist.','COMMAND_TOOL_REJECTED')
+    planned_actions = plan.get('actions') or [{
+        'intent': plan.get('intent'),
+        'tool': plan.get('tool') or INTENT_TO_TOOL.get(plan.get('intent')),
+        'args': plan.get('args', {}),
+        'resolved_targets': plan.get('resolved_targets', []),
+        'result_metadata': plan.get('result_metadata', {}),
+        'state_snapshot': plan.get('state_snapshot', []),
+    }]
+    if not planned_actions or len(planned_actions) > 5:
+        await fail_before_execution('Command plan has an invalid number of actions.','COMMAND_TOOL_REJECTED')
         return
-
-    tool = TOOLS[tool_name]
-    try:
-        _authorize_tool(actor,tool)
-    except PermissionDenied:
-        await fail_before_execution('Command authorization changed after planning; no tool was executed.',
-            'COMMAND_AUTHORIZATION_CHANGED')
-        return
+    tools = []
+    for action in planned_actions:
+        tool_name = action.get('tool')
+        if not tool_name or tool_name not in TOOLS:
+            await fail_before_execution('Tool is not in the server allowlist.','COMMAND_TOOL_REJECTED')
+            return
+        tool = TOOLS[tool_name]
+        try:
+            _authorize_tool(actor, tool)
+        except PermissionDenied:
+            await fail_before_execution('Command authorization changed after planning; no tool was executed.',
+                'COMMAND_AUTHORIZATION_CHANGED')
+            return
+        tools.append(tool)
+    tool_name = planned_actions[0]['tool']
     if actor.role == Role.INSTITUTION.value:
         from app.models.institution import Institution
         institution=await session.get(Institution,actor.institution_id)
@@ -691,32 +757,48 @@ async def execute(session: AsyncSession, command_id: int) -> None:
         })
 
     try:
-        typed_args = tool.args_model.model_validate(plan.get('args', {}))
-        execution_plan={**plan,'_command_id':command.id}
-        result = await tool.execute(session,actor,typed_args,execution_plan,progress_callback)
-        if tool.tool_type == 'read':
-            from app.services.llm_service import (
-                generate_grounded_reply_with_source,
-                grounded_fallback,
-            )
-            fallback = grounded_fallback(tool_name, result)
-            conversation=await _conversation_context(session,actor,plan.get('conversation_id'),
-                exclude_command_id=command.id)
-            answer, answer_source = await generate_grounded_reply_with_source(
-                command.raw_command,tool_name,result,fallback,conversation
-            )
-            step_result = {'answer': answer, 'answer_source': answer_source, 'data': result}
-            command.result_summary = answer
-        else:
-            step_result = result
-            command.result_summary = json.dumps(result, default=str)[:4000]
-
-        command.steps = [{'step': 1, 'tool': tool_name, 'status': 'succeeded', 'result': step_result}]
+        from app.services.llm_service import grounded_fallback
+        executed_steps = []
+        result_text = []
+        for index, (action, tool) in enumerate(zip(planned_actions, tools), 1):
+            await progress_callback(f"Executing {tool.name} ({index}/{len(tools)})",
+                {'step': index, 'tool': tool.name})
+            typed_args = tool.args_model.model_validate(action.get('args', {}))
+            action_plan = {**action, '_command_id': command.id}
+            result = await tool.execute(session, actor, typed_args, action_plan, progress_callback)
+            if tool.tool_type == 'read':
+                fallback_answer = grounded_fallback(tool.name, result)
+                if len(tools) == 1:
+                    from app.services.llm_service import generate_grounded_reply_with_source
+                    conversation = await _conversation_context(session, actor, plan.get('conversation_id'),
+                        exclude_command_id=command.id)
+                    answer, answer_source = await generate_grounded_reply_with_source(
+                        command.raw_command, tool.name, result, fallback_answer, conversation,
+                    )
+                else:
+                    answer, answer_source = fallback_answer, 'deterministic-grounded-fallback'
+                step_result = {'answer': answer, 'answer_source': answer_source, 'data': result}
+                result_text.append(answer if len(tools) == 1
+                    else f"Step {index} ({tool.name}): {answer}")
+            else:
+                step_result = result
+                result_text.append(json.dumps(result, default=str)[:4000] if len(tools) == 1
+                    else f"Step {index} ({tool.name}): {json.dumps(result, default=str)[:1500]}")
+            executed_steps.append({
+                'step': index, 'tool': tool.name, 'status': 'succeeded', 'result': step_result,
+            })
+            command.steps = list(executed_steps)
+            await bus.broadcast(f"command:{command.id}", "command.progress", {
+                'status': 'running', 'steps': command.steps,
+                'current_step': f"Completed {tool.name} ({index}/{len(tools)})",
+                'updated_at': datetime.now(timezone.utc).isoformat(),
+            })
+        command.result_summary = '\n'.join(result_text)[:4000]
         command.status = 'succeeded'
         command.updated_at = datetime.now(timezone.utc)
 
         await record(session, actor.id, 'command', command.id, 'COMMAND_SUCCEEDED', '',
-                     {'status': ['running', 'succeeded'], 'result_summary': [None, command.result_summary]},
+                      {'status': [previous_status, 'succeeded'], 'result_summary': [None, command.result_summary]},
                      actor_type='user')
 
         await bus.broadcast(f"command:{command.id}", "command.progress", {
@@ -726,6 +808,14 @@ async def execute(session: AsyncSession, command_id: int) -> None:
 
     except InvalidStateTransition as cancel_exc:
         command.status = 'cancelled'
+        if 'executed_steps' in locals() and len(executed_steps) < len(planned_actions):
+            action = planned_actions[len(executed_steps)]
+            executed_steps.append({
+                'step': action.get('step', len(executed_steps) + 1),
+                'tool': action.get('tool'), 'status': 'cancelled',
+                'error': str(cancel_exc),
+            })
+            command.steps = list(executed_steps)
         command.result_summary = f'{cancel_exc} (Completed steps were not rolled back).'
         await bus.broadcast(f"command:{command.id}", "command.progress", {
             'status': 'cancelled', 'steps': command.steps, 'result_summary': command.result_summary,
@@ -734,6 +824,14 @@ async def execute(session: AsyncSession, command_id: int) -> None:
     except Exception as exc:
         logger.exception("Error executing tool %s for command %s", tool_name, command_id)
         command.status = 'failed'
+        if 'executed_steps' in locals() and len(executed_steps) < len(planned_actions):
+            action = planned_actions[len(executed_steps)]
+            executed_steps.append({
+                'step': action.get('step', len(executed_steps) + 1),
+                'tool': action.get('tool'), 'status': 'failed',
+                'error': f'{type(exc).__name__}: {exc}'[:1000],
+            })
+            command.steps = list(executed_steps)
         command.result_summary = f'Execution failed safely: {type(exc).__name__}: {exc}'[:4000]
         command.updated_at = datetime.now(timezone.utc)
         await record(session, actor.id, 'command', command.id, 'COMMAND_FAILED', '',

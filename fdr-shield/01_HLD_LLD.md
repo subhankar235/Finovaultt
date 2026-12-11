@@ -20,7 +20,7 @@ Stack: **FastAPI + React (Vite)**, PostgreSQL, Redis + Celery, MinIO (S3), optio
 | Blueprint item | We use | Note |
 |---|---|---|
 | AWS Textract / Google Vision | `ocr_space` OCR adapter | Uses the OCR.space HTTPS free endpoint and backend-only `OCR_SPACE_API_KEY`; Ollama Vision remains selectable as an alternative; provider failures preserve unverified records and allow manual field entry |
-| LLM agent provider | Separately configurable OpenAI-compatible endpoint | Disabled by default; uses only `COMMAND_LLM_API_URL`, `COMMAND_LLM_MODEL`, and `COMMAND_LLM_API_KEY`; deterministic command and assistant fallbacks remain active on provider failure |
+| LLM agent provider | Groq -> Gemini -> OpenRouter OpenAI-compatible endpoints | Disabled by default; provider-specific keys stay in backend environment; deterministic command and assistant fallbacks remain active on provider failure |
 | Optional offline OCR | EasyOCR or Tesseract adapters | Install `requirements-ml.txt` explicitly; neither is in Docker/default requirements |
 | AWS S3 | **MinIO** | S3 compatible via boto3; swap endpoint for prod |
 | Twilio / Gupshup WhatsApp | **Telegram Bot API** + `whatsapp_mock` outbox | WhatsApp is demoed via a mock adapter |
@@ -227,8 +227,8 @@ Every service mutation calls `audit_service.record(session, user_id, entity, ent
 - No ML inference provider is currently installed. Every use case remains on its named deterministic fallback; Gate 0 only measures data readiness and cannot activate model behavior.
 
 ### 2.4.2a Optional LLM agents and fallback
-- `COMMAND_LLM_ENABLED=false` by default. When enabled with its own provider URL/model/key, the Command Center uses strict structured output and the institution assistant uses server-scoped tool results as grounded context. `OLLAMA_API_KEY` is reserved for OCR and is never reused for agent LLM calls.
-- Missing endpoint/model, low-confidence or malformed model output, timeout, and provider errors use the deterministic command parser or existing assistant response. Unsupported requests remain refused. Plans still pass server-side allowlists, RBAC, entity resolution, drift checks and confirmation.
+- `COMMAND_LLM_ENABLED=false` by default. When enabled, configured providers are attempted sequentially in Groq -> Gemini OpenAI-compatible -> OpenRouter order. Configure `COMMAND_LLM_GROQ_API_KEY`, `COMMAND_LLM_GEMINI_API_KEY`, and `COMMAND_LLM_OPENROUTER_API_KEY`; model names, endpoint URLs and the per-provider timeout are configurable. Worst-case provider wait is three times that timeout. No Ollama or legacy single-endpoint setting is used for Command Center LLM calls; `OLLAMA_API_KEY` is reserved for OCR only.
+- HTTP/network errors, empty output, or invalid/low-confidence structured output advance to the next configured provider. If all fail, commands use the deterministic allowlist parser and assistant responses use their existing grounded/deterministic behavior; unsupported requests remain refused. Plans still pass server-side allowlists, RBAC, entity resolution, drift checks and confirmation. Provider calls use backend-only credentials and are not performed during startup.
 - Prompts/data are not logged. Frontend has no provider key; credentials stay in backend environment variables.
 
 ### 2.4.3 Phase 14 reliability and security controls

@@ -11,18 +11,69 @@ from app.core.config import get_settings
 logger = logging.getLogger(__name__)
 
 
+def command_llm_providers(settings) -> list[tuple[str, str, str, str]]:
+    """Return keyed providers in fixed Groq -> Gemini -> OpenRouter priority."""
+    providers = []
+    for name in ('groq', 'gemini', 'openrouter'):
+        url = getattr(settings, f'command_llm_{name}_api_url', '')
+        key = getattr(settings, f'command_llm_{name}_api_key', '')
+        model = getattr(settings, f'command_llm_{name}_model', '')
+        if url and key and model:
+            providers.append((name, url, key, model))
+    return providers
+
+
+async def request_command_llm(settings, payload: dict, parse=None):
+    """Try each configured provider and accept only a non-empty, validated response."""
+    last_error = None
+    for provider, url, key, model in command_llm_providers(settings):
+        headers = {'Content-Type': 'application/json', 'Authorization': f'Bearer {key}'}
+        try:
+            timeout = getattr(settings, 'command_llm_provider_timeout', 15)
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                response = await client.post(
+                    url, json={**payload, 'model': model}, headers=headers,
+                )
+                response.raise_for_status()
+            content = response.json()['choices'][0]['message']['content']
+            if not isinstance(content, str) or not content.strip():
+                raise ValueError('Empty provider response')
+            return (parse(content) if parse else content.strip()[:4000]), provider, None
+        except httpx.HTTPStatusError as exc:
+            last_error = ('http', exc.response.status_code)
+            logger.warning('Command LLM provider %s returned HTTP %s.', provider, exc.response.status_code)
+        except Exception as exc:
+            last_error = ('error', type(exc).__name__)
+            logger.warning('Command LLM provider %s failed (%s).', provider, type(exc).__name__)
+    return None, None, last_error
+
+
+def provider_error_message(error) -> str:
+    if error and error[0] == 'http':
+        status = error[1]
+        if status in {401, 403}:
+            detail = 'All configured LLM providers rejected the API key or model access.'
+        elif status == 402:
+            detail = 'All configured LLM providers failed; a provider requires billing or credits.'
+        elif status == 429:
+            detail = 'All configured LLM providers failed; quotas or rate limits were reached.'
+        else:
+            detail = f'All configured LLM providers failed; last HTTP status was {status}.'
+    elif error:
+        detail = f'All configured LLM providers failed ({error[1]}).'
+    else:
+        detail = 'No LLM provider is configured with an API key and model.'
+    return f'{detail} No assistant answer was generated; check provider configuration.'
+
+
 async def generate_command_chat_reply(question: str, fallback: str,
                                       conversation: list[dict] | None = None) -> tuple[str, str]:
     """Answer conversational turns with bounded same-user context, without claiming data access."""
     settings = get_settings()
-    if not settings.command_llm_enabled or not settings.command_llm_api_url or not settings.command_llm_model:
+    if not settings.command_llm_enabled:
         return fallback, 'deterministic-chat-fallback'
 
-    headers = {'Content-Type': 'application/json'}
-    if settings.command_llm_api_key:
-        headers['Authorization'] = f'Bearer {settings.command_llm_api_key}'
     payload = {
-        'model': settings.command_llm_model,
         'temperature': 0.3,
         'messages': [
             {
@@ -44,24 +95,10 @@ async def generate_command_chat_reply(question: str, fallback: str,
             {'role': 'user', 'content': question},
         ],
     }
-    try:
-        async with httpx.AsyncClient(timeout=settings.command_llm_timeout) as client:
-            response = await client.post(settings.command_llm_api_url, json=payload, headers=headers)
-            response.raise_for_status()
-        content = response.json()['choices'][0]['message']['content']
-        if not isinstance(content, str) or not content.strip():
-            return fallback, 'deterministic-chat-fallback'
-        return content.strip()[:4000], 'llm-chat'
-    except httpx.HTTPStatusError as exc:
-        logger.warning(
-            'Command chat LLM returned HTTP %s from %s; using deterministic reply.',
-            exc.response.status_code,
-            exc.request.url.host,
-        )
-        return fallback, 'deterministic-chat-fallback'
-    except Exception as exc:
-        logger.warning('Command chat LLM failed safely; using deterministic reply (%s).', type(exc).__name__)
-        return fallback, 'deterministic-chat-fallback'
+    content, provider, error = await request_command_llm(settings, payload)
+    if content is not None:
+        return content, f'llm-chat-{provider}'
+    return provider_error_message(error), 'llm-provider-error'
 
 
 async def generate_grounded_reply(question: str, tool_name: str, tool_result: dict, fallback: str) -> str:
@@ -69,14 +106,9 @@ async def generate_grounded_reply(question: str, tool_name: str, tool_result: di
     settings = get_settings()
     if not settings.command_llm_enabled:
         return fallback
-    if not settings.command_llm_api_url or not settings.command_llm_model:
+    if not command_llm_providers(settings):
         return fallback
-
-    headers = {'Content-Type': 'application/json'}
-    if settings.command_llm_api_key:
-        headers['Authorization'] = f'Bearer {settings.command_llm_api_key}'
     payload = {
-        'model': settings.command_llm_model,
         'temperature': 0.2,
         'messages': [
             {
@@ -102,24 +134,8 @@ async def generate_grounded_reply(question: str, tool_name: str, tool_result: di
             },
         ],
     }
-    try:
-        async with httpx.AsyncClient(timeout=settings.command_llm_timeout) as client:
-            response = await client.post(settings.command_llm_api_url, json=payload, headers=headers)
-            response.raise_for_status()
-        content = response.json()['choices'][0]['message']['content']
-        if not isinstance(content, str) or not content.strip():
-            return fallback
-        return content.strip()[:4000]
-    except httpx.HTTPStatusError as exc:
-        logger.warning(
-            'Assistant LLM returned HTTP %s from %s; using deterministic reply.',
-            exc.response.status_code,
-            exc.request.url.host,
-        )
-        return fallback
-    except Exception as exc:
-        logger.warning('Assistant LLM failed safely; using deterministic reply (%s).', type(exc).__name__)
-        return fallback
+    content, _, _ = await request_command_llm(settings, payload)
+    return content or fallback
 
 
 def grounded_fallback(tool_name: str, tool_result: dict) -> str:
@@ -264,7 +280,7 @@ async def generate_grounded_reply_with_source(
         conversation: list[dict] | None = None) -> tuple[str, str]:
     """Generate an answer grounded in a bounded tool result and report its source."""
     settings = get_settings()
-    if not settings.command_llm_enabled or not settings.command_llm_api_url or not settings.command_llm_model:
+    if not settings.command_llm_enabled:
         return fallback, 'deterministic-grounded-fallback'
 
     serialized_result = json.dumps(tool_result, ensure_ascii=False, default=str)
@@ -275,11 +291,7 @@ async def generate_grounded_reply_with_source(
         )
         return fallback, 'deterministic-grounded-fallback'
 
-    headers = {'Content-Type': 'application/json'}
-    if settings.command_llm_api_key:
-        headers['Authorization'] = f'Bearer {settings.command_llm_api_key}'
     payload = {
-        'model': settings.command_llm_model,
         'temperature': 0.2,
         'messages': [
             {
@@ -309,22 +321,7 @@ async def generate_grounded_reply_with_source(
             },
         ],
     }
-    try:
-        async with httpx.AsyncClient(timeout=settings.command_llm_timeout) as client:
-            response = await client.post(settings.command_llm_api_url, json=payload, headers=headers)
-            response.raise_for_status()
-        content = response.json()['choices'][0]['message']['content']
-        if not isinstance(content, str) or not content.strip():
-            logger.warning('Grounded assistant LLM returned an empty answer; using structured fallback.')
-            return fallback, 'deterministic-grounded-fallback'
-        return content.strip()[:4000], 'llm-grounded'
-    except httpx.HTTPStatusError as exc:
-        logger.warning(
-            'Assistant LLM returned HTTP %s from %s; using deterministic reply.',
-            exc.response.status_code,
-            exc.request.url.host,
-        )
-        return fallback, 'deterministic-grounded-fallback'
-    except Exception as exc:
-        logger.warning('Assistant LLM failed safely; using deterministic reply (%s).', type(exc).__name__)
-        return fallback, 'deterministic-grounded-fallback'
+    content, provider, _ = await request_command_llm(settings, payload)
+    if content is not None:
+        return content, f'llm-grounded-{provider}'
+    return fallback, 'deterministic-grounded-fallback'

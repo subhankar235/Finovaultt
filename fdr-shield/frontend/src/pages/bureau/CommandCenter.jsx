@@ -28,13 +28,21 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
 
   useEffect(()=>{
     if(!history.data)return;
-    setChatMessages([...history.data].reverse().map(item=>({
+    const persisted=[...history.data].reverse().map(item=>({
       question:item.raw_command,
       reply:item.mode==='chat'?item.assistant_reply:(item.result_summary||`Request status: ${item.status}.`),
       interpreter:item.interpreter,
       mode:item.mode,
       commandId:item.id,
-    })));
+    }));
+    setChatMessages(current=>{
+      const persistedIds=new Set(persisted.map(message=>message.commandId));
+      // A delayed initial history response must not erase a reply delivered by
+      // the newer interpret request; drop the local copy once history includes it.
+      const newerLocal=current.filter(message=>
+        message.mode==='pending'||!message.commandId||!persistedIds.has(message.commandId));
+      return [...persisted,...newerLocal];
+    });
   },[history.data]);
 
   const interpret = useMutation({
@@ -147,9 +155,15 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
   // Parse Step 9.4 plan contract: [{step, tool, resolved_targets, effect_summary, requires_confirmation}]
   const planSteps = Array.isArray(active?.plan) ? active.plan : (active?.plan?.steps || (active?.plan ? [active.plan] : []));
   const firstStep = planSteps[0] || {};
-  const targets = firstStep.resolved_targets || active?.plan?.resolved_targets || [];
-  const effectSummary = firstStep.effect_summary || active?.plan?.effect_summary;
-  const toolName = firstStep.tool || active?.plan?.tool || active?.plan?.intent;
+  const targets = planSteps.length > 1
+    ? planSteps.flatMap((step) => step.resolved_targets || [])
+    : (firstStep.resolved_targets || active?.plan?.resolved_targets || []);
+  const effectSummary = planSteps.length > 1
+    ? planSteps.map((step) => step.effect_summary).filter(Boolean).join(' ')
+    : (firstStep.effect_summary || active?.plan?.effect_summary);
+  const toolName = planSteps.length > 1
+    ? `${planSteps.length} registered steps`
+    : (firstStep.tool || active?.plan?.tool || active?.plan?.intent);
   const confirmedCommandStatus = active?.command_id === progress?.command_id &&
     ['confirmed','running','succeeded','failed','cancelled'].includes(progress?.status)
     ? progress.status : null;
@@ -229,7 +243,19 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
             </span>
           </div>
           <p className="mt-1 text-sm text-slate-700">{effectSummary}</p>
-          {active.interpreter&&<p className="mt-1 text-xs text-slate-500">Plan source: {active.interpreter==='llm-structured'?'configured LLM':'deterministic offline fallback'}</p>}
+          {active.interpreter&&<p className="mt-1 text-xs text-slate-500">Plan source: {active.interpreter?.startsWith('llm-structured')?'configured LLM':'deterministic offline fallback'}</p>}
+
+          {planSteps.length > 1 && (
+            <ol className="mt-4 space-y-2 rounded-lg border bg-slate-50 p-3 text-sm">
+              {planSteps.map((step, index) => (
+                <li key={`${step.step || index}-${step.tool}`}>
+                  <span className="font-semibold">Step {step.step || index + 1}: {step.tool}</span>
+                  {step.requires_confirmation && <span className="ml-2 text-xs text-amber-800">confirmation required</span>}
+                  <p className="mt-1 text-slate-600">{step.effect_summary}</p>
+                </li>
+              ))}
+            </ol>
+          )}
 
           <h3 className="mt-4 font-medium text-slate-900">
             Server-resolved targets ({targets.length})
@@ -239,7 +265,7 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
           ) : (
             <ul className="mt-2 list-disc space-y-1 pl-5 text-sm">
               {targets.map((target, index) => (
-                <li key={`${target.fdr_id || target.workflow_id || target.notification_id || index}`}>
+                <li key={`${target.fdr_id || target.workflow_id || target.notification_id || 'target'}-${index}`}>
                   <strong>{target.fdr_number || `FDR #${target.fdr_id || '—'}`}</strong>
                   {target.maturity_date ? ` · matures ${target.maturity_date}` : ''}
                   {target.lifecycle_state ? ` · ${target.lifecycle_state}` : ''}

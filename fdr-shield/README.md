@@ -134,7 +134,7 @@ Prefer automation? `docker compose exec backend python -m scripts.demo_flow` run
 | `SUPER_ADMIN_SETUP_SECRET` | Enables `/super-admin/setup` | Remove after setup |
 | `OCR_ENGINE`, `OCR_SPACE_API_KEY`, `OCR_SPACE_ENGINE`, `OCR_SPACE_LANGUAGE`, `OCR_SPACE_TIMEOUT_SECONDS` | OCR.space OCR | Development/Compose default: `ocr_space`, Engine 3 for table accuracy; add a free key to `backend/.env` |
 | `OLLAMA_BASE_URL`, `OLLAMA_MODEL`, `OLLAMA_API_KEY`, `OLLAMA_TIMEOUT`, `OCR_FORMAT_CHECK` | Optional Ollama OCR | Select with `OCR_ENGINE=ollama_vision`; Ollama provides the optional format screen |
-| `COMMAND_LLM_ENABLED`, `COMMAND_LLM_API_URL`, `COMMAND_LLM_MODEL`, `COMMAND_LLM_API_KEY` | Agent LLM | Separate from OCR; disabled by default |
+| `COMMAND_LLM_ENABLED`, `COMMAND_LLM_GROQ_*`, `COMMAND_LLM_GEMINI_*`, `COMMAND_LLM_OPENROUTER_*`, `COMMAND_LLM_PROVIDER_TIMEOUT` | Command Center LLM | Separate from OCR; disabled by default; tries configured providers Groq → Gemini → OpenRouter |
 | `STORAGE_BACKEND` | `s3` or `local` | |
 | `S3_ENDPOINT`, `S3_PUBLIC_ENDPOINT`, `S3_REGION`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_BUCKET` | Object storage | See [storage](#document-storage-minio--neon) |
 | `POSTGRES_HOST_PORT` | Host port for Postgres | Default `5434` |
@@ -168,15 +168,15 @@ The Official portal offers a persisted **control room**, **exception inbox**, **
 
 ## Command Center (LLM agents)
 
-A natural-language interface available in all three portals. The LLM **interprets**; the server **decides**.
+A natural-language interface available in all three portals. Users can phrase FDR requests in their own words, and the LLM can compose up to five registered tools into one proposed plan. The LLM **interprets**; the server **decides**.
 
 **How it stays safe**
 
-1. The LLM maps varied wording to a typed, allowlisted intent (JSON is requested in the prompt and strictly validated server-side, since Ollama Cloud has no structured outputs).
-2. The server enforces role and institution scope, resolves case references, and shows a plan.
+1. The LLM maps varied wording to a typed, allowlisted intent (JSON is requested in the prompt and strictly validated server-side).
+2. The server validates every proposed tool and argument, enforces role and institution scope, resolves case references, previews effects, and shows the complete plan.
 3. Mutating operations require confirmation; results persist in `command_executions`. Pending work is never shown as complete.
 4. For read-only FDR questions, the server queries PostgreSQL first and gives only the bounded result to the LLM to phrase the answer (up to 200 maturity matches per query; larger totals are counted and flagged as capped).
-5. If the LLM is missing, slow or invalid, the UI labels a deterministic, database-grounded **fallback**.
+5. If an LLM provider is missing, slow or returns invalid output, the next configured provider is tried; if all fail, the UI labels a deterministic, database-grounded **fallback**.
 
 **Scope by role**
 
@@ -194,10 +194,13 @@ A natural-language interface available in all three portals. The LLM **interpret
 
 ```text
 COMMAND_LLM_ENABLED=true
-COMMAND_LLM_API_URL=<provider URL>
-COMMAND_LLM_MODEL=<model>
-COMMAND_LLM_API_KEY=<if required>
+COMMAND_LLM_PROVIDER_TIMEOUT=15
+COMMAND_LLM_GROQ_API_KEY=<your Groq key>
+COMMAND_LLM_GEMINI_API_KEY=<your Gemini key>
+COMMAND_LLM_OPENROUTER_API_KEY=<your OpenRouter key>
 ```
+
+Provider URLs and default models are listed in `backend/.env.example`; override model names if provider availability changes. Put keys only in backend environment secrets. Ollama settings are OCR-only and are not read by the Command Center.
 
 Conversations are persisted per user; follow-up context is bounded and used only for reference resolution, while case facts are always re-read through scoped tools. Run `python -m alembic upgrade head` on existing deployments to add the conversation identifier column.
 
