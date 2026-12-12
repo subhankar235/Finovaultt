@@ -182,7 +182,9 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
   }
 
   // Parse Step 9.4 plan contract: [{step, tool, resolved_targets, effect_summary, requires_confirmation}]
-  const planSteps = Array.isArray(active?.plan) ? active.plan : (active?.plan?.steps || (active?.plan ? [active.plan] : []));
+  const planSteps = Array.isArray(active?.plan) ? active.plan
+    : (active?.plan?.steps || (active?.plan ? [active.plan] : []))
+      .concat(progress?.interpreted_plan?.steps || []);
   const firstStep = planSteps[0] || {};
   const targets = planSteps.length > 1
     ? planSteps.flatMap((step) => step.resolved_targets || [])
@@ -266,13 +268,20 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
             <h2 className="text-lg font-semibold">Execution plan</h2>
           </div>
           <p className="mt-1 text-sm text-slate-700">{effectSummary}</p>
-          {planSteps.length > 1 && (
+          {planSteps.length > 0 && (
             <ol className="mt-4 space-y-2 rounded-lg border bg-slate-50 p-3 text-sm">
               {planSteps.map((step, index) => (
-                <li key={`${step.step || index}-${step.tool}`}>
-                  <span className="font-semibold">Step {step.step || index + 1}: {taskLabel(step.tool)}</span>
+                <li key={`${step.task_id || step.step || index}-${step.tool}`}>
+                  <span className="font-semibold">Task {index + 1}: {taskLabel(step.tool)}</span>
                   {step.requires_confirmation && <span className="ml-2 text-xs text-amber-800">confirmation required</span>}
                   <p className="mt-1 text-slate-600">{step.effect_summary}</p>
+                  {step.execution_steps?.length > 0 && (
+                    <ol className="mt-2 ml-4 list-decimal space-y-1 border-l-2 border-slate-200 pl-4 text-xs text-slate-600">
+                      {step.execution_steps.map((substep) => (
+                        <li key={substep.step}>{substep.label}</li>
+                      ))}
+                    </ol>
+                  )}
                 </li>
               ))}
             </ol>
@@ -370,26 +379,42 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
           </div>
 
           {(() => {
-            const done = (progress.steps || []).filter((step) => step.status === 'succeeded').length;
-            const total = Math.max(planSteps.length, progress.steps?.length || 0);
+            const visibleTasks = planSteps.length
+              ? planSteps.map((task, index) => {
+                const saved = (progress.steps || []).find((item) =>
+                  item.task_id === task.task_id || item.step === (task.step || index + 1));
+                const phases = saved?.execution_steps || task.execution_steps || [];
+                return {
+                  ...task,
+                  ...saved,
+                  step: task.step || index + 1,
+                  task_id: task.task_id || saved?.task_id,
+                  tool: task.tool || saved?.tool,
+                  status: saved?.status || 'pending',
+                  execution_steps: phases,
+                };
+              })
+              : (progress.steps || []);
+            const allPhases = visibleTasks.flatMap((task) =>
+              task.execution_steps?.length
+                ? task.execution_steps
+                : [{ status: task.status }]
+            );
+            const done = allPhases.filter((step) => step.status === 'succeeded').length;
+            const total = allPhases.length;
+            const completedTasks = visibleTasks.filter((task) => task.status === 'succeeded').length;
             const counts = {
               completed: done,
-              running: (progress.steps || []).filter((step) => step.status === 'running').length,
-              pending: (progress.steps || []).filter((step) => step.status === 'pending').length,
-              failed: (progress.steps || []).filter((step) => step.status === 'failed').length,
-              blocked: (progress.steps || []).filter((step) => step.status === 'blocked').length,
+              running: allPhases.filter((step) => step.status === 'running').length,
+              pending: allPhases.filter((step) => step.status === 'pending').length,
+              failed: allPhases.filter((step) => step.status === 'failed').length,
+              blocked: allPhases.filter((step) => step.status === 'blocked').length,
             };
             const percentage = progress.status === 'succeeded' ? 100
               : Math.min(99, total ? Math.round(done / total * 100) : 0);
             const isRunning = progress.status === 'running';
             const isQueued = progress.status === 'confirmed';
             const hasMeasuredProgress = progress.status === 'succeeded' || done > 0;
-            const visibleSteps = planSteps.length
-              ? planSteps.map((step, index) => {
-                const result = (progress.steps || []).find((item) => item.step === (step.step || index + 1));
-                return { ...step, status: result?.status || (progress.current_step?.includes(`step ${index + 1} of`) ? 'running' : 'pending') };
-              })
-              : (progress.steps || []);
             return (
               <>
                 <div className="mt-5" aria-label="Execution progress">
@@ -399,7 +424,7 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
                         : isQueued ? 'Queued · waiting for a worker'
                           : isRunning && !hasMeasuredProgress
                             ? `Working${progress.current_step ? ` · ${progress.current_step}` : '…'}`
-                            : `${percentage}% completed · ${done} of ${total} steps`}
+                           : `${percentage}% completed · ${completedTasks} of ${visibleTasks.length} tasks · ${done} of ${total} steps`}
                     </span>
                     {hasMeasuredProgress && progress.status !== 'succeeded' && (
                       <span className="text-slate-500">{Math.max(0, 100 - percentage)}% remaining</span>
@@ -412,7 +437,7 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
                     aria-valuemax={hasMeasuredProgress ? 100 : undefined}
                     aria-valuenow={hasMeasuredProgress ? percentage : undefined}
                     aria-valuetext={hasMeasuredProgress
-                      ? `${percentage}% complete; ${done} of ${total} steps completed`
+                      ? `${percentage}% complete; ${completedTasks} of ${visibleTasks.length} tasks and ${done} of ${total} steps completed`
                       : progress.status === 'scheduled' ? 'Scheduled; waiting for run time'
                         : isQueued ? 'Queued; waiting for a worker' : 'Work in progress'}
                     className="h-3 overflow-hidden rounded-full bg-slate-200"
@@ -433,20 +458,43 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
                   </div>
                 </div>
                 <ol className="mt-4 space-y-2">
-                  {visibleSteps.map((step, index) => (
-                    <li className="flex items-start justify-between gap-3 rounded-lg border p-3 text-sm" key={step.task_id || index}>
-                      <span>{index + 1}. {taskLabel(step.tool)}{step.task_id ? ` · ${step.task_id}` : ''}</span>
-                      <span className={`shrink-0 font-semibold ${
-                        step.status === 'succeeded' ? 'text-green-700'
-                          : ['failed', 'blocked'].includes(step.status) ? 'text-red-700'
-                            : step.status === 'running' ? 'text-indigo-700' : 'text-slate-500'
-                      }`}>{step.status === 'succeeded' ? 'Completed' : step.status === 'running' ? 'In progress'
-                        : step.status === 'failed' ? 'Failed' : step.status === 'blocked' ? 'Blocked' : 'Pending'}</span>
+                  {visibleTasks.map((task, index) => (
+                    <li className="rounded-lg border p-3 text-sm" key={task.task_id || index}>
+                      <div className="flex items-start justify-between gap-3">
+                        <span className="font-medium">
+                          Task {index + 1}: {taskLabel(task.tool)}{task.task_id ? ` · ${task.task_id}` : ''}
+                        </span>
+                        <span className={`shrink-0 font-semibold ${
+                        task.status === 'succeeded' ? 'text-green-700'
+                            : ['failed', 'blocked'].includes(task.status) ? 'text-red-700'
+                              : task.status === 'running' ? 'text-indigo-700' : 'text-slate-500'
+                        }`}>{task.status === 'succeeded' ? 'Completed' : task.status === 'running' ? 'In progress'
+                          : task.status === 'failed' ? 'Failed' : task.status === 'blocked' ? 'Blocked'
+                            : task.status === 'cancelled' ? 'Cancelled' : 'Pending'}</span>
+                      </div>
+                      {task.execution_steps?.length > 0 && (
+                        <ol className="mt-2 ml-4 list-decimal space-y-1 border-l-2 border-slate-200 pl-4 text-xs">
+                          {task.execution_steps.map((substep) => (
+                            <li key={substep.step} className="flex justify-between gap-3">
+                              <span>{substep.label}</span>
+                              <span className={`shrink-0 font-medium ${
+                                substep.status === 'succeeded' ? 'text-green-700'
+                                  : ['failed', 'blocked'].includes(substep.status) ? 'text-red-700'
+                                    : substep.status === 'running' ? 'text-indigo-700' : 'text-slate-500'
+                              }`}>{substep.status === 'succeeded' ? 'Completed'
+                                : substep.status === 'running' ? 'In progress'
+                                  : substep.status === 'failed' ? 'Failed'
+                                    : substep.status === 'blocked' ? 'Blocked'
+                                      : substep.status === 'cancelled' ? 'Cancelled' : 'Pending'}</span>
+                            </li>
+                          ))}
+                        </ol>
+                      )}
                     </li>
                   ))}
                 </ol>
                 <p className="mt-2 text-xs text-slate-600" aria-live="polite">
-                  Completed {counts.completed} · Running {counts.running} · Pending {counts.pending} · Failed {counts.failed} · Blocked {counts.blocked}
+                  Tasks: completed {completedTasks}/{visibleTasks.length}. Steps: completed {counts.completed}/{total} · Running {counts.running} · Pending {counts.pending} · Failed {counts.failed} · Blocked {counts.blocked}
                 </p>
               </>
             );

@@ -123,8 +123,18 @@ describe('NidhiTrack UI smoke tests', () => {
         command_id: 9,
         status: 'running',
         steps: [
-          { step: 1, tool: 'count_fdrs', status: 'succeeded' },
-          { step: 2, tool: 'list_recent_fdrs', status: 'running' },
+          { step: 1, task_id: 'count', tool: 'count_fdrs', status: 'succeeded',
+            execution_steps: [
+              { step: 1, label: 'Check authorization and prerequisites', status: 'succeeded' },
+              { step: 2, label: 'Run count fdrs', status: 'succeeded' },
+              { step: 3, label: 'Validate and persist result', status: 'succeeded' },
+            ] },
+          { step: 2, task_id: 'recent', tool: 'list_recent_fdrs', status: 'running',
+            execution_steps: [
+              { step: 1, label: 'Check authorization and prerequisites', status: 'succeeded' },
+              { step: 2, label: 'Run list recent fdrs', status: 'running' },
+              { step: 3, label: 'Validate and persist result', status: 'pending' },
+            ] },
         ],
         current_step: 'Running step 2 of 2',
       } });
@@ -135,8 +145,10 @@ describe('NidhiTrack UI smoke tests', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Show previous results (1)' }));
     fireEvent.click(await screen.findByRole('button', { name: /Count records and list recent FDRs/ }));
 
-    expect(await screen.findByText('50% completed · 1 of 2 steps')).toBeInTheDocument();
-    expect(screen.getByRole('progressbar', { name: 'Execution progress' })).toHaveAttribute('aria-valuenow', '50');
+    expect(await screen.findByText('67% completed · 1 of 2 tasks · 4 of 6 steps')).toBeInTheDocument();
+    expect(screen.getByText(/Task 1: Count authorized FDR records/)).toBeInTheDocument();
+    expect(screen.getAllByText('Check authorization and prerequisites')).toHaveLength(2);
+    expect(screen.getByRole('progressbar', { name: 'Execution progress' })).toHaveAttribute('aria-valuenow', '67');
     expect(screen.queryByText('0% completed')).not.toBeInTheDocument();
   });
 
@@ -178,8 +190,8 @@ describe('NidhiTrack UI smoke tests', () => {
       target: { value: 'Find deposits maturing soon and prepare reminders' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
-    expect(await screen.findByText(/Step 1: Find FDRs matching the maturity criteria/)).toBeInTheDocument();
-    expect(screen.getByText(/Step 2: Prepare reminder drafts/)).toBeInTheDocument();
+    expect(await screen.findAllByText(/Task 1: Find FDRs matching the maturity criteria/)).toHaveLength(2);
+    expect(screen.getAllByText(/Task 2: Prepare reminder drafts/)).toHaveLength(2);
     expect(screen.queryByText(/Plan source:/)).not.toBeInTheDocument();
     expect(screen.getByText('Prepare reminder drafts; no messages are sent.')).toBeInTheDocument();
     expect(screen.getAllByText('FDR-5', { exact: false })).toHaveLength(2);

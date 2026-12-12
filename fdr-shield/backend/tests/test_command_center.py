@@ -191,6 +191,11 @@ def test_worker_recovery_skips_succeeded_steps_and_blocks_uncertain_mutations(mo
             await command_service.execute(session, mutation.id)
             assert mutation.status == 'blocked'
             assert mutation.steps[0]['status'] == 'blocked'
+            assert all(
+                phase['status'] == 'blocked'
+                for phase in mutation.steps[0]['execution_steps']
+                if phase['status'] != 'succeeded'
+            )
             assert 'outcome requires official review' in mutation.steps[0]['error']
         await engine.dispose()
 
@@ -258,6 +263,12 @@ def test_independent_read_tasks_run_in_parallel_and_preserve_partial_results(mon
             assert max_active == 2
             assert command.status == 'partially_completed'
             assert [step['status'] for step in command.steps] == ['failed', 'succeeded']
+            assert [phase['status'] for phase in command.steps[0]['execution_steps']] == [
+                'succeeded', 'failed', 'blocked',
+            ]
+            assert [phase['status'] for phase in command.steps[1]['execution_steps']] == [
+                'succeeded', 'succeeded', 'succeeded',
+            ]
             assert 'private diagnostic' not in (command.result_summary or '')
             assert 'successful results are shown' in command.result_summary
         await engine.dispose()

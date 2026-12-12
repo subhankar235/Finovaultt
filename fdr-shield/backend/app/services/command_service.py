@@ -53,6 +53,42 @@ def _authorize_tool(actor: User, tool: ToolDefinition) -> None:
         raise PermissionDenied(f'User role {actor.role} is not authorized for tool {tool.name}.')
 
 
+def _task_execution_phases(tool_name: str) -> list[dict[str, Any]]:
+    """Describe real scheduler phases for one registered-tool task."""
+    return [
+        {'step': 1, 'label': 'Check authorization and prerequisites', 'status': 'pending'},
+        {'step': 2, 'label': f'Run {tool_name.replace("_", " ")}', 'status': 'pending'},
+        {'step': 3, 'label': 'Validate and persist result', 'status': 'pending'},
+    ]
+
+
+def _execution_progress(execution_steps: list[dict], *, succeeded: bool = False) -> tuple[int, dict]:
+    """Return honest leaf-step progress plus parent-task counts."""
+    phases = [
+        phase
+        for task in execution_steps
+        for phase in (task.get('execution_steps') or [{'status': task.get('status', 'pending')}])
+    ]
+    completed = sum(phase.get('status') == 'succeeded' for phase in phases)
+    percentage = 100 if succeeded else min(
+        99, round(completed / len(phases) * 100),
+    ) if phases else 0
+    return percentage, {
+        'total': len(execution_steps),
+        'completed': sum(task.get('status') == 'succeeded' for task in execution_steps),
+        'running': sum(task.get('status') == 'running' for task in execution_steps),
+        'pending': sum(task.get('status') == 'pending' for task in execution_steps),
+        'failed': sum(task.get('status') == 'failed' for task in execution_steps),
+        'blocked': sum(task.get('status') == 'blocked' for task in execution_steps),
+        'steps_total': len(phases),
+        'steps_completed': completed,
+        'steps_running': sum(phase.get('status') == 'running' for phase in phases),
+        'steps_pending': sum(phase.get('status') == 'pending' for phase in phases),
+        'steps_failed': sum(phase.get('status') == 'failed' for phase in phases),
+        'steps_blocked': sum(phase.get('status') == 'blocked' for phase in phases),
+    }
+
+
 def _plan_hash(plan: dict) -> str:
     """Deterministic hash of the full execution plan."""
     return hashlib.sha256(json.dumps(plan, sort_keys=True, separators=(',', ':'), default=str).encode()).hexdigest()
@@ -1022,11 +1058,13 @@ async def interpret(session: AsyncSession, actor: User, text: str, idempotency_k
         effect_summary = preview_res.get('effect_summary', '')
         warnings = preview_res.get('warnings', [])
         needs_confirmation = tool.confirmation_check(typed_args.model_dump(), targets)
+        execution_phases = _task_execution_phases(tool_name)
         steps.append({
             'step': step_no, 'task_id': task_id, 'depends_on_tasks': dependencies,
             'tool': tool_name, 'status': 'pending', 'resolved_targets': targets,
             'risk_class': tool.risk_class, 'timeout_seconds': tool.timeout_seconds,
             'effect_summary': effect_summary, 'requires_confirmation': needs_confirmation,
+            'execution_steps': execution_phases,
         })
         action_plans.append({
             'step': step_no, 'task_id': task_id, 'depends_on_tasks': dependencies,
@@ -1040,6 +1078,7 @@ async def interpret(session: AsyncSession, actor: User, text: str, idempotency_k
             'idempotent': tool.idempotent,
             'approval_policy': tool.approval_policy,
             'execution_priority': step_no,
+            'execution_steps': execution_phases,
             'depends_on': dependency,
             'result_metadata': preview_res.get('result_metadata', {}),
             'state_snapshot': snapshot, 'warnings': warnings,
@@ -1305,6 +1344,15 @@ async def execute(session: AsyncSession, command_id: int) -> None:
             'The worker stopped during a state-changing operation; its outcome requires official review '
             'before retrying to avoid duplicate changes.'
         )
+        phases = uncertain_mutation.setdefault(
+            'execution_steps',
+            _task_execution_phases(uncertain_mutation.get('tool', 'registered operation')),
+        )
+        if all(phase.get('status') == 'pending' for phase in phases):
+            phases[0]['status'] = 'succeeded'
+        for phase in phases:
+            if phase.get('status') in {'running', 'pending'}:
+                phase['status'] = 'blocked'
         command.steps = persisted_steps
         command.status = 'blocked'
         command.worker_lease_until = None
@@ -1374,25 +1422,30 @@ async def execute(session: AsyncSession, command_id: int) -> None:
         saved = persisted_by_step.get(action.get('step', index))
         if saved and saved.get('status') == 'running':
             saved = {**saved, 'status': 'pending'}
-        execution_steps.append(saved or {
+        execution_step = saved or {
             'step': action.get('step', index),
             'task_id': action.get('task_id', f'task-{index}'),
             'depends_on_tasks': action.get('depends_on_tasks', []),
             'tool': action.get('tool'),
             'status': 'pending',
-        })
+        }
+        execution_step.setdefault(
+            'execution_steps',
+            [dict(phase) for phase in action.get('execution_steps') or
+             _task_execution_phases(action.get('tool', 'registered operation'))],
+        )
+        if execution_step.get('status') == 'pending':
+            for phase in execution_step['execution_steps']:
+                if phase.get('status') == 'running':
+                    phase['status'] = 'pending'
+        execution_steps.append(execution_step)
     command.steps = execution_steps
     await session.commit()
-    resumed_completed = sum(step['status'] == 'succeeded' for step in execution_steps)
-    resumed_running = sum(step['status'] == 'running' for step in execution_steps)
-    resumed_pending = sum(step['status'] == 'pending' for step in execution_steps)
+    resumed_percentage, resumed_counts = _execution_progress(execution_steps)
     await bus.broadcast(f"command:{command.id}", "command.progress", {
         'status': 'running', 'steps': command.steps,
-        'task_counts': {'total': len(execution_steps), 'completed': resumed_completed,
-                        'running': resumed_running, 'pending': resumed_pending,
-                        'failed': sum(step['status'] == 'failed' for step in execution_steps),
-                        'blocked': sum(step['status'] == 'blocked' for step in execution_steps)},
-        'progress_percentage': min(99, round(resumed_completed / len(execution_steps) * 100)),
+        'task_counts': resumed_counts,
+        'progress_percentage': resumed_percentage,
         'result_summary': 'Execution started in background.',
         'updated_at': datetime.now(timezone.utc).isoformat()
     })
@@ -1404,23 +1457,13 @@ async def execute(session: AsyncSession, command_id: int) -> None:
         curr = await session.scalar(select(CommandExecution.status).where(CommandExecution.id == command_id))
         if curr == 'cancelled':
             raise InvalidStateTransition('Command was cancelled by user; stopping before next step.')
+        percentage, task_counts = _execution_progress(execution_steps)
         await bus.broadcast(f"command:{command.id}", "command.progress", {
             'status': 'running',
             'steps': command.steps,
             'current_step': f'Running step {current_step_number} of {len(tools)}',
-            'progress_percentage': min(
-                99,
-                round(sum(step.get('status') == 'succeeded' for step in execution_steps)
-                      / len(execution_steps) * 100),
-            ),
-            'task_counts': {
-                'total': len(execution_steps),
-                'completed': sum(step.get('status') == 'succeeded' for step in execution_steps),
-                'running': sum(step.get('status') == 'running' for step in execution_steps),
-                'pending': sum(step.get('status') == 'pending' for step in execution_steps),
-                'failed': sum(step.get('status') == 'failed' for step in execution_steps),
-                'blocked': sum(step.get('status') == 'blocked' for step in execution_steps),
-            },
+            'progress_percentage': percentage,
+            'task_counts': task_counts,
             'updated_at': datetime.now(timezone.utc).isoformat()
         })
 
@@ -1457,6 +1500,28 @@ async def execute(session: AsyncSession, command_id: int) -> None:
         def _step_by_task_id(task_id):
             return next((s for s in execution_steps if s.get('task_id') == task_id), None)
 
+        def _set_phase(index: int, phase_number: int, status: str) -> None:
+            phases = execution_steps[index].setdefault(
+                'execution_steps',
+                _task_execution_phases(planned_actions[index].get('tool', 'registered operation')),
+            )
+            phase = next((item for item in phases if item.get('step') == phase_number), None)
+            if phase:
+                phase['status'] = status
+
+        def _start_task_phases(index: int) -> None:
+            _set_phase(index, 1, 'succeeded')
+            _set_phase(index, 2, 'running')
+
+        def _fail_task_phases(index: int) -> None:
+            phases = execution_steps[index].get('execution_steps') or []
+            running = next((item for item in phases if item.get('status') == 'running'), None)
+            if running:
+                running['status'] = 'failed'
+            for phase in phases:
+                if phase.get('status') == 'pending':
+                    phase['status'] = 'blocked'
+
         def _refresh_blocked():
             # Mark pending tasks whose dependencies are failed/blocked as blocked.
             for idx, action in enumerate(planned_actions):
@@ -1471,6 +1536,9 @@ async def execute(session: AsyncSession, command_id: int) -> None:
                         'status': 'blocked',
                         'error': 'Not run because a required prerequisite did not complete.',
                     })
+                    for phase in step.get('execution_steps', []):
+                        if phase.get('status') == 'pending':
+                            phase['status'] = 'blocked'
             return any(s.get('status') == 'blocked' for s in execution_steps)
 
         def _ready_indices():
@@ -1488,18 +1556,10 @@ async def execute(session: AsyncSession, command_id: int) -> None:
             return ready
 
         def _task_counts():
-            return {
-                'total': len(execution_steps),
-                'completed': sum(s.get('status') == 'succeeded' for s in execution_steps),
-                'running': sum(s.get('status') == 'running' for s in execution_steps),
-                'pending': sum(s.get('status') == 'pending' for s in execution_steps),
-                'failed': sum(s.get('status') == 'failed' for s in execution_steps),
-                'blocked': sum(s.get('status') == 'blocked' for s in execution_steps),
-            }
+            return _execution_progress(execution_steps)[1]
 
         def _progress_pct():
-            done = sum(s.get('status') == 'succeeded' for s in execution_steps)
-            return min(99, round(done / len(execution_steps) * 100)) if execution_steps else 100
+            return _execution_progress(execution_steps)[0]
 
         async def _broadcast_progress(current_step_label: str):
             await bus.broadcast(f"command:{command.id}", "command.progress", {
@@ -1517,6 +1577,7 @@ async def execute(session: AsyncSession, command_id: int) -> None:
             task_id = action.get('task_id', f'task-{step_no}')
             current_step_number = step_no
             execution_steps[index]['status'] = 'running'
+            _start_task_phases(index)
             command.steps = [dict(step) for step in execution_steps]
             command.worker_lease_until = datetime.now(timezone.utc) + timedelta(minutes=10)
             await session.commit()
@@ -1540,6 +1601,8 @@ async def execute(session: AsyncSession, command_id: int) -> None:
                     tool.execute(session, actor, typed_args, action_plan, progress_callback),
                     timeout=tool.timeout_seconds,
                 )
+                _set_phase(index, 2, 'succeeded')
+                _set_phase(index, 3, 'running')
                 result = validate_tool_output(tool, result)
                 if tool.tool_type == 'read':
                     fallback_answer = grounded_fallback(tool.name, result)
@@ -1559,7 +1622,10 @@ async def execute(session: AsyncSession, command_id: int) -> None:
                     'step': step_no, 'task_id': task_id,
                     'depends_on_tasks': action.get('depends_on_tasks', []),
                     'tool': tool.name, 'status': 'succeeded', 'result': step_result,
+                    'execution_steps': execution_steps[index]['execution_steps'],
                 }
+                _set_phase(index, 3, 'succeeded')
+                succeeded['execution_steps'] = execution_steps[index]['execution_steps']
                 executed_steps.append(succeeded)
                 execution_steps[index] = dict(succeeded)
                 command.steps = [dict(step) for step in execution_steps]
@@ -1590,6 +1656,7 @@ async def execute(session: AsyncSession, command_id: int) -> None:
                     'status': 'failed',
                     'error': 'This operation could not be completed. Technical details are available to authorized support staff.',
                 })
+                _fail_task_phases(index)
                 if needs_refresh:
                     command_refreshed = await session.get(CommandExecution, command_id)
                     actor_refreshed = await session.get(User, actor.id)
@@ -1659,6 +1726,7 @@ async def execute(session: AsyncSession, command_id: int) -> None:
             # mark running
             for i in indices:
                 execution_steps[i]['status'] = 'running'
+                _start_task_phases(i)
             command.steps = [dict(step) for step in execution_steps]
             command.worker_lease_until = datetime.now(timezone.utc) + timedelta(minutes=10)
             await session.commit()
@@ -1700,6 +1768,7 @@ async def execute(session: AsyncSession, command_id: int) -> None:
                     'step': step_no, 'task_id': task_id,
                     'depends_on_tasks': action.get('depends_on_tasks', []),
                     'tool': tool.name, 'status': 'succeeded',
+                    'execution_steps': execution_steps[i]['execution_steps'],
                     'result': {'answer': fallback_answer, 'answer_source': 'deterministic-grounded-fallback', 'data': result},
                 }, fallback_answer
 
@@ -1711,6 +1780,10 @@ async def execute(session: AsyncSession, command_id: int) -> None:
                     continue
                 if isinstance(r, tuple) and len(r) == 3 and isinstance(r[1], dict):
                     i, succeeded, _answer = r
+                    _set_phase(i, 2, 'succeeded')
+                    _set_phase(i, 3, 'running')
+                    _set_phase(i, 3, 'succeeded')
+                    succeeded['execution_steps'] = execution_steps[i]['execution_steps']
                     executed_steps.append(succeeded)
                     execution_steps[i] = dict(succeeded)
                     await record(session, actor.id, 'command', command.id, 'COMMAND_STEP_SUCCEEDED', '',
@@ -1725,6 +1798,7 @@ async def execute(session: AsyncSession, command_id: int) -> None:
                         'status': 'failed',
                         'error': 'This operation could not be completed. Technical details are available to authorized support staff.',
                     })
+                    _fail_task_phases(i)
                     logger.error('Independent read task failed command=%s task=%s', command.id,
                         action.get('task_id', f'task-{i+1}'), exc_info=(type(r), r, r.__traceback__))
                     await record(session, actor.id, 'command', command.id, 'COMMAND_STEP_FAILED', '',
@@ -1851,20 +1925,13 @@ async def execute(session: AsyncSession, command_id: int) -> None:
                      actor_type='user')
         await session.commit()
 
+        final_percentage, final_counts = _execution_progress(
+            execution_steps, succeeded=command.status == 'succeeded',
+        )
         await bus.broadcast(f"command:{command.id}", "command.progress", {
             'status': command.status, 'steps': command.steps, 'result_summary': command.result_summary,
-            'progress_percentage': 100 if command.status == 'succeeded' else min(
-                99, round(
-                    sum(step.get('status') == 'succeeded' for step in execution_steps)
-                    / len(execution_steps) * 100
-                )
-            ),
-            'task_counts': {'total': len(execution_steps),
-                            'completed': sum(step.get('status') == 'succeeded' for step in execution_steps),
-                            'running': sum(step.get('status') == 'running' for step in execution_steps),
-                            'pending': sum(step['status'] == 'pending' for step in execution_steps),
-                            'failed': sum(step['status'] == 'failed' for step in execution_steps),
-                            'blocked': sum(step['status'] == 'blocked' for step in execution_steps)},
+            'progress_percentage': final_percentage,
+            'task_counts': final_counts,
             'updated_at': command.updated_at.isoformat()
         })
 
@@ -1879,7 +1946,7 @@ async def execute(session: AsyncSession, command_id: int) -> None:
             'blocked'
         )
         command.worker_lease_until = None
-        for task in execution_steps:
+        for task_index, task in enumerate(execution_steps):
             if task['status'] == 'running':
                 task['status'] = 'cancelled' if was_cancelled else 'blocked'
                 task['error'] = (
@@ -1887,9 +1954,17 @@ async def execute(session: AsyncSession, command_id: int) -> None:
                     if was_cancelled else
                     'A required prerequisite was not met.'
                 )
+                for phase in task.get('execution_steps', []):
+                    if phase.get('status') == 'running':
+                        phase['status'] = 'cancelled' if was_cancelled else 'blocked'
+                    elif phase.get('status') == 'pending':
+                        phase['status'] = 'blocked'
             elif task['status'] == 'pending':
                 task['status'] = 'blocked'
                 task['error'] = 'Not run because an earlier required step did not complete.'
+                for phase in task.get('execution_steps', []):
+                    if phase.get('status') == 'pending':
+                        phase['status'] = 'blocked'
         command.steps = [dict(step) for step in execution_steps]
         command.interpreted_plan = _evaluate_objective_coverage(
             command.interpreted_plan or {}, command.steps or [], command.status)
@@ -1919,14 +1994,18 @@ async def execute(session: AsyncSession, command_id: int) -> None:
         command.status = 'partially_completed' if has_completed_steps else 'failed'
         command.worker_lease_until = None
         marked_failure = False
-        for task in execution_steps:
+        for task_index, task in enumerate(execution_steps):
             if task['status'] == 'running' and not marked_failure:
                 task['status'] = 'failed'
                 task['error'] = 'This step could not be completed. Technical details are available to authorized support staff.'
+                _fail_task_phases(task_index)
                 marked_failure = True
             elif task['status'] == 'pending':
                 task['status'] = 'blocked'
                 task['error'] = 'Not run because an earlier required step did not complete.'
+                for phase in task.get('execution_steps', []):
+                    if phase.get('status') == 'pending':
+                        phase['status'] = 'blocked'
         command.steps = [dict(step) for step in execution_steps]
         # Keep exception details in protected server logs only. The persisted
         # response is safe for ordinary Command Center users.
@@ -1942,8 +2021,10 @@ async def execute(session: AsyncSession, command_id: int) -> None:
                       'objective_coverage': [None, (command.interpreted_plan or {}).get('objective_coverage', [])]},
                      actor_type='user')
         await session.commit()
+        failed_percentage, failed_counts = _execution_progress(execution_steps)
         await bus.broadcast(f"command:{command.id}", "command.progress", {
             'status': command.status, 'steps': command.steps, 'result_summary': command.result_summary,
-            'progress_percentage': min(99, round(len(locals().get('executed_steps', [])) / len(planned_actions) * 100)),
+            'progress_percentage': failed_percentage,
+            'task_counts': failed_counts,
             'updated_at': command.updated_at.isoformat()
         })
