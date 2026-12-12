@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { client } from '../../api/client';
 import { useAuthStore } from '../../store/authStore';
@@ -22,6 +23,14 @@ const taskLabels = {
 
 function taskLabel(tool) {
   return taskLabels[tool] || 'Complete the requested FDR operation';
+}
+
+function formatRemainingTime(seconds) {
+  const rounded = Math.max(1, Math.ceil(seconds));
+  if (rounded < 60) return `${rounded}s`;
+  const minutes = Math.floor(rounded / 60);
+  const remainingSeconds = rounded % 60;
+  return remainingSeconds ? `${minutes}m ${remainingSeconds}s` : `${minutes}m`;
 }
 
 function StructuredToolResult({ step }) {
@@ -84,10 +93,18 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
   const [chatMessages, setChatMessages] = useState([]);
   const [showAllHistory, setShowAllHistory] = useState(false);
   const [progress, setProgress] = useState(null);
+  const [clockNow, setClockNow] = useState(Date.now());
   const [sseActive, setSseActive] = useState(false);
   const qc = useQueryClient();
   const userId=useAuthStore(state=>state.user?.id);
   const [conversationId]=useState(()=>getConversationId(userId));
+
+  useEffect(() => {
+    if (!progress?.queued || !['confirmed', 'running'].includes(progress.status)) return undefined;
+    setClockNow(Date.now());
+    const timer = setInterval(() => setClockNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [progress?.command_id, progress?.queued, progress?.status]);
 
   const history = useQuery({
     queryKey: ['command-history',conversationId],
@@ -530,6 +547,13 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
             const isRunning = progress.status === 'running';
             const isQueued = progress.status === 'confirmed';
             const hasMeasuredProgress = progress.status === 'succeeded' || done > 0;
+            const claimedAt = progress.execution?.claimed_at
+              ? Date.parse(progress.execution.claimed_at) : NaN;
+            const elapsedSeconds = Number.isFinite(claimedAt)
+              ? Math.max(0, (clockNow - claimedAt) / 1000) : 0;
+            const estimatedSecondsRemaining = isRunning && done > 0 && done < total &&
+              elapsedSeconds > 0
+              ? elapsedSeconds * (total - done) / done : null;
             return (
               <>
                 <div className="mt-5" aria-label="Execution progress">
@@ -541,9 +565,26 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
                             ? `Working${progress.current_step ? ` · ${progress.current_step}` : '…'}`
                            : `${percentage}% completed · ${completedTasks} of ${visibleTasks.length} tasks · ${done} of ${total} steps`}
                     </span>
-                    {hasMeasuredProgress && progress.status !== 'succeeded' && (
-                      <span className="text-slate-500">{Math.max(0, 100 - percentage)}% remaining</span>
-                    )}
+                    {(hasMeasuredProgress && progress.status !== 'succeeded') || isRunning ? (
+                      <span className="flex flex-col items-end text-slate-500">
+                        {hasMeasuredProgress && progress.status !== 'succeeded' && (
+                          <span>{Math.max(0, 100 - percentage)}% remaining</span>
+                        )}
+                        {isRunning && (
+                          <span
+                            className="font-medium text-indigo-700"
+                            title="Estimate updates every second and recalculates when execution steps complete."
+                            aria-live="polite"
+                          >
+                            {estimatedSecondsRemaining != null
+                              ? `Est. ${formatRemainingTime(estimatedSecondsRemaining)} left`
+                              : done >= total && total > 0
+                                ? 'Finishing up…'
+                                : 'Estimating time left…'}
+                          </span>
+                        )}
+                      </span>
+                    ) : null}
                   </div>
                   <div
                     role="progressbar"
@@ -623,9 +664,20 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
           {progress.result_summary && (
             (() => {
               const answerSteps = (progress.steps || []).filter((step) => step.result?.answer);
+              const resultLink = progress.command_id ? (
+                <Link
+                  to={`results/${progress.command_id}`}
+                  className="inline-flex rounded-lg border border-indigo-200 px-3 py-2 text-sm font-medium text-indigo-800 hover:bg-indigo-50"
+                >
+                  Open detailed result
+                </Link>
+              ) : null;
               if (!answerSteps.length) {
-                return <div className="prose prose-sm mt-3 max-w-none rounded bg-slate-50 p-4">
-                  <ReactMarkdown remarkPlugins={[remarkGfm]}>{progress.result_summary}</ReactMarkdown>
+                return <div className="mt-3 rounded bg-slate-50 p-4">
+                  <div className="prose prose-sm max-w-none">
+                    <ReactMarkdown remarkPlugins={[remarkGfm]}>{progress.result_summary}</ReactMarkdown>
+                  </div>
+                  {resultLink && <div className="mt-3">{resultLink}</div>}
                 </div>;
               }
               return (
@@ -643,6 +695,7 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
                       <StructuredToolResult step={step} />
                     </section>
                   ))}
+                  {resultLink && <div className="pt-1">{resultLink}</div>}
                 </div>
               );
             })()

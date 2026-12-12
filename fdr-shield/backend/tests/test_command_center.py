@@ -76,6 +76,63 @@ def test_command_interpreter_allowlists_intents_scopes_case_refs_and_confirms_wr
     asyncio.run(run())
 
 
+def test_non_actionable_current_turn_does_not_replay_historical_command(monkeypatch):
+    from app.services import command_service, llm_service
+
+    async def no_action_plan(text, conversation=None, actor_role=None):
+        assert text == 'hi'
+        assert conversation
+        return {'actions': [], 'confidence': .99, 'unavailable_capabilities': []}, 'test-planner'
+
+    async def chat_reply(text, fallback, conversation):
+        return 'Hello! What would you like help with?', 'test-chat'
+
+    monkeypatch.setattr(command_service, '_interpret_text', no_action_plan)
+    monkeypatch.setattr(llm_service, 'generate_command_chat_reply', chat_reply)
+
+    async def run():
+        engine = create_async_engine(
+            'sqlite+aiosqlite:///:memory:', poolclass=StaticPool,
+            connect_args={'check_same_thread': False},
+        )
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        async with factory() as session:
+            actor = User(
+                email='greeting@example.test', full_name='Greeting User', password_hash='x',
+                role=Role.AICTE_OFFICIAL.value, status='active', is_active=True,
+            )
+            session.add(actor)
+            await session.flush()
+            previous = CommandExecution(
+                user_id=actor.id, conversation_id='greeting-conversation',
+                raw_command='Verify the two latest FDRs', idempotency_key='previous-request',
+                interpreted_plan={'actions': [{'tool': 'recheck_document'}]},
+                status='succeeded', steps=[], result_summary='Prior verification result',
+            )
+            session.add(previous)
+            await session.flush()
+
+            command, response = await interpret(
+                session, actor, 'hi', 'greeting-request', 'greeting-conversation',
+            )
+
+            assert command is None
+            assert response['mode'] == 'chat'
+            assert response['reply'] == 'Hello! What would you like help with?'
+            assert await session.scalar(select(OutboxEvent.id)) is None
+            saved = await session.scalar(select(CommandExecution).where(
+                CommandExecution.id == response['message_id'],
+            ))
+            assert saved.raw_command == 'hi'
+            assert saved.status == 'succeeded'
+            assert saved.interpreted_plan['mode'] == 'chat'
+        await engine.dispose()
+
+    asyncio.run(run())
+
+
 def test_natural_language_multitool_plan_is_validated_confirmed_and_executes_only_registered_tools(monkeypatch):
     from app.services import command_service
 

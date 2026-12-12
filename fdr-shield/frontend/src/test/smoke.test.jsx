@@ -122,6 +122,8 @@ describe('NidhiTrack UI smoke tests', () => {
       if (url === '/commands/9') return Promise.resolve({ data: {
         command_id: 9,
         status: 'running',
+        queued: true,
+        execution: { claimed_at: new Date(Date.now() - 60_000).toISOString() },
         steps: [
           { step: 1, task_id: 'count', tool: 'count_fdrs', status: 'succeeded',
             execution_steps: [
@@ -150,6 +152,7 @@ describe('NidhiTrack UI smoke tests', () => {
     expect(screen.getAllByText('Check authorization and prerequisites')).toHaveLength(2);
     expect(screen.getByRole('progressbar', { name: 'Execution progress' })).toHaveAttribute('aria-valuenow', '67');
     expect(screen.queryByText('0% completed')).not.toBeInTheDocument();
+    expect(screen.getByText(/^Est\..*left$/)).toBeInTheDocument();
   });
 
   it('does not show stale planned substeps after a legacy worker reports task completion or failure', async () => {
