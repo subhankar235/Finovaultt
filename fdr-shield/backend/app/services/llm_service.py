@@ -160,8 +160,14 @@ def grounded_fallback(tool_name: str, tool_result: dict) -> str:
     if tool_name == 'list_recent_fdrs':
         records = tool_result.get('records') or []
         if not records:
+            if tool_result.get('truncated'):
+                return (
+                    f"Retrieved {len(records)} of {tool_result.get('total_count', 'unknown')} matching FDR records. "
+                    "The result is capped; narrow the request to inspect all matching records."
+                )
             return 'No FDR records were found in the data visible to your account.'
-        lines = [f"Here are the {len(records)} most recently created FDR record(s):"]
+        total = tool_result.get('total_count', len(records))
+        lines = [f"Retrieved {len(records)} of {total} matching FDR record(s), newest first:"]
         lines.extend(
             f"- {item.get('fdr_number', 'reference unavailable')}: "
             f"{item.get('bank_name', 'bank not recorded')}, "
@@ -171,6 +177,8 @@ def grounded_fallback(tool_name: str, tool_result: dict) -> str:
             f"({item.get('verification_level') or 'verification level not recorded'})."
             for item in records
         )
+        if tool_result.get('truncated'):
+            lines.append('The result is capped at 500 records; narrow the request to inspect all matching records.')
         return '\n'.join(lines)[:4000]
 
     if tool_name == 'find_fdrs':
@@ -178,6 +186,21 @@ def grounded_fallback(tool_name: str, tool_result: dict) -> str:
         found = tool_result.get('found', len(records))
         if not records:
             return 'No FDR records matched the requested maturity criteria.'
+        groups = tool_result.get('grouped_by_institution')
+        if groups is not None:
+            lines = [f'Found {found} matching FDR record(s), grouped by institution:']
+            for group in groups:
+                lines.append(f"- {group['institution']}: {group['count']} record(s)")
+                lines.extend(
+                    f"  - {item.get('fdr_number', 'FDR reference unavailable')}: "
+                    f"maturity {item.get('maturity_date', 'not recorded')}, "
+                    f"bank {item.get('bank_name', 'not recorded')}, "
+                    f"amount {item.get('amount', 'not recorded')}."
+                    for item in group.get('records', [])
+                )
+            if tool_result.get('truncated'):
+                lines.append('The result is capped at 200 records; narrow the maturity window to inspect all matching records.')
+            return '\n'.join(lines)[:4000]
         lines = [f'Found {found} matching FDR record(s); showing {len(records)}:']
         if tool_result.get('truncated'):
             lines.append('This result is capped at 200 records; refine the search to inspect a smaller subset.')

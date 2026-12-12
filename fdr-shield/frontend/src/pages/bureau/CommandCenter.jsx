@@ -24,6 +24,53 @@ function taskLabel(tool) {
   return taskLabels[tool] || 'Complete the requested FDR operation';
 }
 
+function StructuredToolResult({ step }) {
+  const data = step?.result?.data;
+  if (!data || typeof data !== 'object') return null;
+  const groups = Array.isArray(data.grouped_by_institution) ? data.grouped_by_institution : null;
+  const records = groups
+    ? groups.flatMap((group) => (group.records || []).map((record) => ({
+      ...record,
+      _institution: group.institution,
+    })))
+    : (data.records || data.results || data.discrepancies || data.unresolved_discrepancies || []);
+  if (!Array.isArray(records) || records.length === 0) return null;
+  const visible = records.slice(0, 100);
+  const total = data.total_count ?? data.total ?? data.found ?? records.length;
+  return (
+    <div className="mt-3 rounded-lg border bg-white p-3">
+      <p className="text-sm font-semibold">
+        Tool records · showing {visible.length} of {total}
+        {data.truncated ? ' (capped)' : ''}
+      </p>
+      {groups ? groups.map((group) => (
+        <section key={group.institution} className="mt-2">
+          <h5 className="text-sm font-medium">{group.institution} · {group.count}</h5>
+        </section>
+      )) : null}
+      <ul className="mt-2 max-h-96 space-y-1 overflow-auto text-xs">
+        {visible.map((record, index) => (
+          <li key={`${record.fdr_id || record.fdr_number || record.id || 'row'}-${index}`} className="rounded bg-slate-50 p-2">
+            <strong>{record.fdr_number || `FDR #${record.fdr_id || record.id || '—'}`}</strong>
+            {record._institution ? ` · ${record._institution}` : ''}
+            {record.field ? ` · ${record.field} discrepancy (${record.severity || 'severity not recorded'})` : ''}
+            {record.bank_name ? ` · ${record.bank_name}` : ''}
+            {record.amount != null ? ` · amount ${Number(record.amount).toLocaleString()}` : ''}
+            {record.maturity_date ? ` · maturity ${record.maturity_date}` : ''}
+            {record.record_status || record.lifecycle_state ? ` · ${record.lifecycle_state || record.record_status}` : ''}
+            {record.observed_value != null ? ` · observed ${record.observed_value}` : ''}
+          </li>
+        ))}
+      </ul>
+      {visible.length < records.length && (
+        <p className="mt-2 text-xs text-amber-800">
+          The full structured result remains in command history; this view displays the first 100 rows.
+        </p>
+      )}
+    </div>
+  );
+}
+
 function getConversationId(userId){
   const key=`fdr-command-conversation:${userId||'session'}`;
   let value=sessionStorage.getItem(key);
@@ -91,8 +138,15 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
         return;
       }
       setActive(data);
-      setProgress(data.command_id ? { command_id: data.command_id, status: data.status,
-        queued: Boolean(data.queued), result_summary: data.result_summary } : null);
+      setProgress(data.command_id ? {
+        command_id: data.command_id,
+        status: data.status,
+        queued: Boolean(data.queued),
+        steps: data.steps || [],
+        result_summary: data.result_summary,
+        scheduled_at: data.scheduled_at,
+        execution: data.execution,
+      } : null);
       qc.invalidateQueries({ queryKey: ['command-history',conversationId] });
     },
     onError:(_error,variables)=>setChatMessages(messages=>messages.map(message=>
@@ -104,7 +158,11 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
   const confirm = useMutation({
     mutationFn: () => client.post(`/commands/${active.command_id}/confirm`, { plan_hash: active.plan_hash }),
     onSuccess: ({ data }) => {
-      setProgress(data);
+      setProgress((prev) => ({
+        ...prev,
+        ...data,
+        steps: data.steps ?? prev?.steps,
+      }));
       qc.invalidateQueries({ queryKey: ['command-history',conversationId] });
     },
   });
@@ -122,60 +180,78 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
   // Background SSE progress streaming with polling fallback (Phase 8.5 & 9.4)
   useEffect(() => {
     const id = progress?.command_id;
-    if (!id || !progress?.queued) return;
+    if (!id || !progress?.queued || progress?.status === 'scheduled') return;
 
     let stream;
     let pollTimer;
+    let stopped = false;
     const api = import.meta.env.VITE_API_URL || '/api/v1';
+    const terminalStatuses = ['succeeded', 'failed', 'partially_completed', 'blocked', 'cancelled'];
+
+    function applyUpdate(payload) {
+      setProgress((current) => ({
+        ...current,
+        ...payload,
+        command_id: id,
+        queued: !terminalStatuses.includes(payload.status),
+      }));
+      if (terminalStatuses.includes(payload.status)) {
+        stopped = true;
+        if (stream) stream.close();
+        if (pollTimer) clearInterval(pollTimer);
+        setSseActive(false);
+        qc.invalidateQueries({ queryKey: ['command-history', conversationId] });
+      }
+    }
+
+    function startPolling() {
+      if (stopped || pollTimer) return;
+      const pollOnce = () => {
+        client.get(`/commands/${id}`).then((r) => applyUpdate(r.data)).catch(() => {});
+      };
+      pollOnce();
+      pollTimer = setInterval(pollOnce, 2500);
+    }
 
     try {
       stream = new EventSource(`${api}/commands/${id}/stream`, { withCredentials: true });
 
       stream.onopen = () => {
-        setSseActive(true);
+        if (!stopped) setSseActive(true);
       };
 
       stream.addEventListener('command.progress', (event) => {
         try {
-          const state = JSON.parse(event.data);
-          setProgress((current) => ({ ...current, ...state, command_id: id, queued: true }));
-          if (['succeeded', 'failed', 'partially_completed', 'blocked', 'cancelled'].includes(state.status)) {
-            stream.close();
-            setSseActive(false);
-          }
+          applyUpdate(JSON.parse(event.data));
         } catch {
           // ignore parse error
         }
       });
 
       stream.onerror = () => {
-        // Fallback: poll every 3 seconds if SSE blocked or disconnected (Phase 8.5)
+        // Fallback: close failing SSE and poll with Axios (refreshes expired JWT if needed)
         setSseActive(false);
-        if (!pollTimer) {
-          pollTimer = setInterval(() => {
-            client.get(`/commands/${id}`).then((r) => {
-              setProgress((current) => ({ ...current, ...r.data, command_id: id, queued: true }));
-              if (['succeeded', 'failed', 'partially_completed', 'blocked', 'cancelled'].includes(r.data.status)) {
-                clearInterval(pollTimer);
-              }
-            }).catch(() => {});
-          }, 3000);
-        }
+        if (stream) stream.close();
+        startPolling();
       };
     } catch {
       setSseActive(false);
+      startPolling();
     }
 
     return () => {
+      stopped = true;
       if (stream) stream.close();
       if (pollTimer) clearInterval(pollTimer);
     };
-  }, [progress?.command_id, progress?.queued]);
+  }, [progress?.command_id, progress?.queued, progress?.status, conversationId, qc]);
 
   function submit(e) {
     e.preventDefault();
     const request=text.trim();
     if(!request)return;
+    setActive(null);
+    setProgress(null);
     setChatMessages(messages=>[...messages,{question:request,reply:'',mode:'pending'}]);
     setText('');
     interpret.mutate({text:request,idempotency_key:crypto.randomUUID(),conversation_id:conversationId});
@@ -186,9 +262,18 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
     : (active?.plan?.steps || (active?.plan ? [active.plan] : []))
       .concat(progress?.interpreted_plan?.steps || []);
   const firstStep = planSteps[0] || {};
-  const targets = planSteps.length > 1
+  const targetEntries = planSteps.length > 1
     ? planSteps.flatMap((step) => step.resolved_targets || [])
     : (firstStep.resolved_targets || active?.plan?.resolved_targets || []);
+  const uniqueTargets = new Map();
+  targetEntries.forEach((target, index) => {
+    const key = target.fdr_id != null ? `fdr:${target.fdr_id}`
+      : target.workflow_id != null ? `workflow:${target.workflow_id}`
+        : target.notification_id != null ? `notification:${target.notification_id}`
+          : `target:${index}`;
+    if (!uniqueTargets.has(key)) uniqueTargets.set(key, target);
+  });
+  const targets = [...uniqueTargets.values()];
   const effectSummary = planSteps.length > 1
     ? planSteps.map((step) => step.effect_summary).filter(Boolean).join(' ')
     : (firstStep.effect_summary || active?.plan?.effect_summary);
@@ -297,8 +382,15 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
               {targets.map((target, index) => (
                 <li key={`${target.fdr_id || target.workflow_id || target.notification_id || 'target'}-${index}`}>
                   <strong>{target.fdr_number || `FDR #${target.fdr_id || '—'}`}</strong>
+                  {target.fdr_id != null ? ` · record #${target.fdr_id}` : ''}
+                  {target.bank_name ? ` · ${target.bank_name}` : ''}
+                  {target.amount != null ? ` · amount ${Number(target.amount).toLocaleString()}` : ''}
                   {target.maturity_date ? ` · matures ${target.maturity_date}` : ''}
+                  {target.record_status ? ` · ${target.record_status}` : ''}
                   {target.lifecycle_state ? ` · ${target.lifecycle_state}` : ''}
+                  {target.duplicate_reference && (
+                    <span className="ml-2 font-semibold text-amber-800">duplicate FDR number; distinguish by record #</span>
+                  )}
                   {target.error ? ` · error: ${target.error}` : ''}
                 </li>
               ))}
@@ -357,6 +449,9 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
               </h2>
               <p className="mt-1 text-sm text-slate-600">
                 {progress.status === 'scheduled' ? `Read-only follow-up scheduled${progress.scheduled_at ? ` for ${new Date(progress.scheduled_at).toLocaleString()}` : ''}.`
+                  : progress.execution?.stage === 'dispatch_recovery' ? 'Delivery was retried because no worker claimed this command.'
+                  : progress.status === 'confirmed' ? 'Waiting for an available command worker.'
+                  : progress.execution?.stage === 'executing_tool' ? 'A registered operation is running.'
                   : progress.status === 'running' ? (progress.current_step
                   ? `Reviewing the requested FDR information. ${progress.current_step}.`
                   : 'Reviewing the requested FDR information.')
@@ -377,13 +472,33 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
               </button>
             )}
           </div>
+          {progress.execution && (
+            <p className="mt-2 text-xs text-slate-500">
+              Stage: {progress.execution.stage || progress.status}
+              {progress.execution.queue_name ? ` · queue ${progress.execution.queue_name}` : ''}
+              {progress.execution.queue_wait_ms != null
+                ? ` · queue wait ${(progress.execution.queue_wait_ms / 1000).toFixed(1)}s` : ''}
+              {progress.execution.dispatch_recovery_attempts
+                ? ` · delivery recovery ${progress.execution.dispatch_recovery_attempts}` : ''}
+            </p>
+          )}
 
           {(() => {
             const visibleTasks = planSteps.length
               ? planSteps.map((task, index) => {
                 const saved = (progress.steps || []).find((item) =>
                   item.task_id === task.task_id || item.step === (task.step || index + 1));
-                const phases = saved?.execution_steps || task.execution_steps || [];
+                const hasPersistedPhases = Array.isArray(saved?.execution_steps)
+                  && saved.execution_steps.length > 0;
+                const phases = hasPersistedPhases
+                  ? saved.execution_steps
+                  : saved && saved.status !== 'pending'
+                    ? [{
+                      step: 1,
+                      label: 'Task result (detailed phase status unavailable)',
+                      status: saved.status,
+                    }]
+                    : task.execution_steps || [];
                 return {
                   ...task,
                   ...saved,
@@ -472,6 +587,11 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
                           : task.status === 'failed' ? 'Failed' : task.status === 'blocked' ? 'Blocked'
                             : task.status === 'cancelled' ? 'Cancelled' : 'Pending'}</span>
                       </div>
+                      {task.error && (
+                        <p className="mt-2 rounded bg-red-50 p-2 text-xs text-red-800">
+                          {task.error}
+                        </p>
+                      )}
                       {task.execution_steps?.length > 0 && (
                         <ol className="mt-2 ml-4 list-decimal space-y-1 border-l-2 border-slate-200 pl-4 text-xs">
                           {task.execution_steps.map((substep) => (
@@ -520,6 +640,7 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
                       <div className="prose prose-sm max-w-none text-slate-900">
                         <ReactMarkdown remarkPlugins={[remarkGfm]}>{step.result.answer}</ReactMarkdown>
                       </div>
+                      <StructuredToolResult step={step} />
                     </section>
                   ))}
                 </div>

@@ -5,8 +5,8 @@
 The Command Center is an existing FastAPI/React subsystem, not a standalone chatbot. Its current production path is:
 
 1. `POST /api/v1/commands/interpret` authenticates and rate-limits the caller.
-2. `command_service.interpret` supplies authorized same-user conversation context to a configured structured LLM, or uses deterministic parsing when no usable provider is configured.
-3. The parser resolves a single registered intent or up to five registered tool actions. Pydantic schemas reject unknown arguments; role checks, previews, target scoping, state snapshots, objective coverage and confirmation policy are applied server-side.
+2. `command_service.interpret` supplies authorized same-user conversation context and the role-filtered live capability catalog to a configured semantic planner. If no usable provider is configured, planning fails closed; no phrase parser selects a tool.
+3. The parser accepts up to five registered tool actions. Pydantic schemas reject unknown arguments; role checks, previews, target scoping, state snapshots, DAG/condition validation and confirmation policy are applied server-side.
 4. A `CommandExecution` persists the original text, JSON plan, plan hash, status, step results and summary. Confirmation and cancellation are separate service operations.
 5. Confirmed work uses the transactional outbox and Celery. The service commits step results and broadcasts progress through the event bus. The API exposes authenticated SSE and detail/history routes; the React page also polls.
 6. The final answer is grounded in registered-tool results or a deterministic summary. Verification requests can queue the existing OCR/validation workflow with the demo bank gateway; this is not real-bank confirmation. Reminder drafts are not sent, and mutations cannot be scheduled.
@@ -16,8 +16,8 @@ The Command Center is an existing FastAPI/React subsystem, not a standalone chat
 | Concern | Existing implementation | Assessment |
 |---|---|---|
 | Tools/capabilities | `backend/app/services/command_tools.py`: typed argument models, preview/execute functions, role sets and `TOOLS` registry | Strong server-side allowlist and scoping foundation. Registry now exposes common description, category, output-schema placeholder, prerequisites, risk, side-effect, approval, timeout, retry and idempotency metadata. Existing adapters do not yet all declare strict output models or explicit retry/idempotency semantics. |
-| Legacy intent mapping | `INTENT_TO_TOOL` in `command_tools.py` | Retained for compatibility with old single-intent payloads. Planner capability catalog now enumerates `TOOLS` directly, so newly registered capabilities are discoverable without adding an intent alias. |
-| Planner | `backend/app/services/command_service.py`: provider structured output, strict parse/allowlist validation, offline rules, preview and coverage checks | Multi-action plans exist, but the offline path is primarily single-intent and rule-based. Coverage checks detect a bounded set of objective classes; they are not a general semantic proof. |
+| Legacy intent mapping | Removed from `command_tools.py`; `CommandIntentModel` and intent aliases removed. | Persisted execution plans continue to use their stored registered tool and do not need natural-language aliases. |
+| Planner | `backend/app/services/command_service.py`: live role-filtered catalog, provider structured output, strict parse/allowlist validation, preview and confirmation checks | Multi-action plans are semantic-planner generated. No provider means no command plan; conversational fallback does not execute tools. |
 | Dependencies | Plans accept task IDs and `depends_on_tasks`; graph IDs, missing dependencies, duplicate edges, self edges and cycles are validated, then tasks are topologically ordered. The numeric legacy dependency remains limited to `find_fdrs -> prepare_reminders`. | General ordering graph and server-owned prerequisite outputs are now present. No model-authored output references or schema validation of adapter outputs. |
 | Execution | LangGraph runs a ready-queue over the validated task DAG. Dependency-ready read-only tasks execute in bounded parallel batches; each state-changing task is serialized and is admitted only through the confirmed command path. Failed branches block dependents without suppressing unrelated ready branches. Successful prerequisite results are passed to adapters in server-owned context. | Per-tool output models/retry attempts and immutable plan revisions remain open. |
 | Persistence/recovery | `CommandExecution` JSON plan/steps, worker lease, transactional outbox, `tasks_commands`, `tasks_workflow`, Celery Beat | Completed task results are skipped on worker recovery; interrupted read tasks may resume, while interrupted state-changing tasks become blocked for review instead of being replayed. No separate task-attempt/checkpoint/revision table for arbitrary command DAG nodes. Existing workflow node persistence applies to the fixed FDR case workflow, not arbitrary Command Center plans. |
@@ -29,7 +29,7 @@ The Command Center is an existing FastAPI/React subsystem, not a standalone chat
 ## Principal gaps against the requested vision
 
 1. **Capability metadata/output validation is only partially complete.** Discovery is registry-based, but output schemas remain generic for existing tools and defaults need explicit adapter-specific declarations.
-2. **Open-ended planning is provider-dependent.** The deterministic fallback cannot compose arbitrary combinations, and a finite set of regex objectives is necessarily incomplete.
+2. **Open-ended planning is provider-dependent.** The semantic model selects and composes; strict deterministic server validation governs accepted plans. Provider semantic quality remains an external evaluation question.
 3. **DAG support is bounded.** Task IDs, dependency validation and topological ordering exist; general ready-node scheduling for mixed graphs is not yet complete.
 4. **Targets and operations are not represented as a general matrix.** Tools resolve their own targets, and only the reminder dependency consumes earlier target IDs.
 5. **Task contracts/output validation are partial.** Task records carry objective, targets, dependencies, timeout/retry/idempotency, risk and approval metadata. Output validation currently enforces only a JSON-object boundary; per-capability output models and retry policies are not fully enforced.
@@ -42,7 +42,7 @@ The Command Center is an existing FastAPI/React subsystem, not a standalone chat
 
 ### Milestone A — registry as source of truth
 
-**Implemented foundation:** add shared capability metadata, generate the role-filtered catalog directly from `TOOLS`, retain `INTENT_TO_TOOL` for legacy normalization only, and test that a registry-only capability is discoverable and accepted by the action validator. Strict output models and per-tool retry semantics remain open work.
+**Implemented foundation:** shared capability metadata and role-filtered catalog are generated directly from `TOOLS`; legacy intent mappings are removed. Catalog-driven planner tests mock provider responses and validate unfamiliar action combinations. Strict output models and per-tool retry semantics remain open work.
 
 ### Milestone B — plan graph contract and validation
 
@@ -50,7 +50,7 @@ The Command Center is an existing FastAPI/React subsystem, not a standalone chat
 
 ### Milestone C — durable DAG execution
 
-**Implemented foundation:** deterministic fallback composes explicitly separated supported operations into ordered tasks; execute topologically ordered nodes one at a time, persist task-level state transitions, pass successful prerequisite outputs only from server execution context, preserve successful sibling results on failure, skip persisted successful tasks on recovery, and block uncertain interrupted mutations. Success/100% requires all planned task states to be succeeded. Remaining: general ready-node scheduling across mixed graphs, task-level leases/retry attempts and strict output validation.
+**Implemented foundation:** planner-proposed task graphs are validated and scheduled; server-resolved prerequisite target bindings are not trusted from model-supplied database IDs. Task states persist, successful sibling results survive failures, completed tasks are skipped on recovery, and uncertain interrupted mutations are blocked. Conditions on dependency results are bounded and false branches persist as skipped.
 
 ### Milestone D — objective evaluator and bounded replanning
 

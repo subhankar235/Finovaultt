@@ -6,10 +6,38 @@ source of truth and Celery/outbox remains the delivery/recovery mechanism.
 """
 from __future__ import annotations
 
+import asyncio
+import logging
 from typing import TypedDict
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from langgraph.graph import END, StateGraph
 from app.core.config import get_settings
+
+logger = logging.getLogger(__name__)
+_pg_setup_lock = asyncio.Lock()
+_pg_setup_done: set[str] = set()
+
+
+def _psycopg_conn_string(database_url: str) -> str:
+    """Normalize an SQLAlchemy asyncpg/Postgres URL for psycopg3."""
+    url = database_url.replace("postgresql+asyncpg://", "postgresql://", 1)
+    url = url.replace("postgres+asyncpg://", "postgresql://", 1)
+    parts = urlsplit(url)
+    if not parts.query:
+        return url
+    raw_params = parse_qsl(parts.query, keep_blank_values=True)
+    keys = {k.lower() for k, _ in raw_params}
+    normalized_params: list[tuple[str, str]] = []
+    for key, value in raw_params:
+        lower = key.lower()
+        if lower == "ssl":
+            if "sslmode" not in keys:
+                mapped = {"true": "require", "false": "disable"}.get(value.lower(), value)
+                normalized_params.append(("sslmode", mapped))
+            continue
+        normalized_params.append((key, value))
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(normalized_params), parts.fragment))
 
 
 class CommandGraphState(TypedDict, total=False):
@@ -99,19 +127,36 @@ async def run_command_graph(
         finalize=finalize,
     )
     config = {"configurable": {"thread_id": f"command-{command_id}"}}
+    from contextlib import AsyncExitStack
+    from langgraph.checkpoint.memory import MemorySaver
     if test_memory_checkpointer:
-        # Unit tests use isolated SQLite databases; production always selects
-        # PostgreSQL below. This is not a production persistence fallback.
-        from langgraph.checkpoint.memory import MemorySaver
+        # Unit tests use isolated SQLite databases; production selects
+        # PostgreSQL below unless checkpointer initialization fails.
         return await graph.compile(checkpointer=MemorySaver()).ainvoke(
             {"command_id": command_id, "done": False}, config=config,
         )
 
-    from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
-    database_url = get_settings().database_url
-    database_url = database_url.replace("postgresql+asyncpg://", "postgresql://", 1)
-    database_url = database_url.replace("postgres+asyncpg://", "postgresql://", 1)
-    async with AsyncPostgresSaver.from_conn_string(database_url) as checkpointer:
-        await checkpointer.setup()
+    database_url = _psycopg_conn_string(get_settings().database_url)
+    async with AsyncExitStack() as stack:
+        checkpointer = None
+        try:
+            from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+            checkpointer = await stack.enter_async_context(
+                AsyncPostgresSaver.from_conn_string(database_url)
+            )
+            if database_url not in _pg_setup_done:
+                async with _pg_setup_lock:
+                    if database_url not in _pg_setup_done:
+                        await checkpointer.setup()
+                        _pg_setup_done.add(database_url)
+        except Exception as exc:
+            # CommandExecution in PostgreSQL is the authoritative durable state;
+            # a LangGraph checkpointer connectivity/DDL glitch must not abort execution.
+            logger.warning(
+                "PostgreSQL LangGraph checkpointer unavailable for command=%s (%s); continuing with in-memory checkpointer.",
+                command_id, type(exc).__name__,
+            )
+            checkpointer = MemorySaver()
+
         app = graph.compile(checkpointer=checkpointer)
         return await app.ainvoke({"command_id": command_id, "done": False}, config=config)

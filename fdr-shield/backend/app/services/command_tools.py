@@ -3,11 +3,12 @@ dry-run preview, and execution logic according to Phase 9 specifications.
 """
 from __future__ import annotations
 from dataclasses import dataclass, field
+from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 import json
 import re
 from typing import Any, Callable, Coroutine, Dict, List, Literal, Optional, Set, Type
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -42,6 +43,7 @@ class FindFdrsArgs(StrictCommandArgs):
     days: int = Field(default=30, ge=1, le=365)
     bank_name: Optional[str] = None
     min_amount: Optional[float] = None
+    group_by_institution: bool = False
 
 
 class AnalyzeMaturingDiscrepanciesArgs(StrictCommandArgs):
@@ -74,12 +76,37 @@ class ListDiscrepanciesArgs(StrictCommandArgs):
     severity:Literal['low','medium','high']|None=None
 
 
+_FDR_STATE_ALIASES = {
+    'correction_required': 'mismatch',
+    'awaiting_institution': 'mismatch',
+    'under_review': 'under_scrutiny',
+    'ready_for_scrutiny': 'under_scrutiny',
+    'awaiting_official_decision': 'under_scrutiny',
+    'accepted': 'verified',
+    'renewal_required': 'renewal_requested',
+    'awaiting_release_decision': 'release_requested',
+    'release_approved': 'released',
+}
+
+
+def _normalize_fdr_state(value: Any) -> Any:
+    if isinstance(value, str):
+        cleaned = value.strip().lower().replace(' ', '_').replace('-', '_')
+        return _FDR_STATE_ALIASES.get(cleaned, cleaned)
+    return value
+
+
 class ListRecentFdrsArgs(StrictCommandArgs):
-    limit: int = Field(default=5, ge=1, le=50)
+    limit: int = Field(default=5, ge=1, le=500)
     state: Optional[Literal[
         'submitted', 'under_scrutiny', 'verified', 'mismatch',
         'renewal_requested', 'expired', 'release_requested', 'released',
     ]] = None
+
+    @field_validator('state', mode='before')
+    @classmethod
+    def normalize_state(cls, value: Any) -> Any:
+        return _normalize_fdr_state(value)
 
 
 class SummarizeFailedNotificationsArgs(StrictCommandArgs):
@@ -90,6 +117,16 @@ class SummarizeFailedNotificationsArgs(StrictCommandArgs):
 class RecheckDocumentArgs(StrictCommandArgs):
     fdr_ref: str | list[str] | None = None
     limit: int | None = Field(default=None, ge=1, le=20)
+    state: Optional[Literal[
+        'submitted', 'under_scrutiny', 'verified', 'mismatch',
+        'renewal_requested', 'expired', 'release_requested', 'released',
+    ]] = None
+    fdr_ids: Optional[List[int]] = None
+
+    @field_validator('state', mode='before')
+    @classmethod
+    def normalize_state(cls, value: Any) -> Any:
+        return _normalize_fdr_state(value)
 
 
 class RetryNodeArgs(StrictCommandArgs):
@@ -219,6 +256,18 @@ class ToolDefinition:
             self.approval_policy = 'never' if self.tool_type == 'read' else 'conditional'
         if self.idempotent is None:
             self.idempotent = self.tool_type == 'read'
+        if self.retry_policy == {'max_attempts': 1, 'retry_on': []} and self.idempotent:
+            self.retry_policy = {
+                'max_attempts': 2,
+                'retry_on': ['timeout', 'connection'],
+                'base_delay_seconds': 0.2,
+                'max_delay_seconds': 2.0,
+            }
+        max_attempts = self.retry_policy.get('max_attempts', 1)
+        if not isinstance(max_attempts, int) or not 1 <= max_attempts <= 5:
+            raise ValueError(f'{self.name} retry_policy.max_attempts must be between 1 and 5.')
+        if max_attempts > 1 and not self.idempotent:
+            raise ValueError(f'{self.name} cannot retry unless the registered tool is idempotent.')
 
 
 # ---------------------------------------------------------------------------
@@ -237,11 +286,22 @@ async def preview_find_fdrs(session: AsyncSession, actor: User, args: FindFdrsAr
         filters.append(FDR.amount >= args.min_amount)
     
     matched_total = await session.scalar(select(func.count(FDR.id)).where(*filters)) or 0
-    query = select(FDR).where(*filters).order_by(FDR.maturity_date, FDR.id)
-    rows = list((await session.scalars(query.limit(200))).all())
-    targets = [{'fdr_id': row.id, 'fdr_number': row.fdr_number, 'maturity_date': row.maturity_date.isoformat(), 'bank_name': row.bank_name, 'amount': float(row.amount)} for row in rows]
+    query = select(FDR, Institution.name).join(
+        Institution, Institution.id == FDR.institution_id
+    ).where(*filters).order_by(FDR.maturity_date, FDR.id)
+    rows = list((await session.execute(query.limit(200))).all())
+    targets = [{
+        'fdr_id': row.id, 'fdr_number': row.fdr_number,
+        'maturity_date': row.maturity_date.isoformat(), 'bank_name': row.bank_name,
+        'amount': float(row.amount), 'institution_name': institution_name,
+    } for row, institution_name in rows]
+    groups: dict[str, list[dict]] = {}
+    if args.group_by_institution:
+        for target in targets:
+            groups.setdefault(target['institution_name'], []).append(target)
     return {
         'targets': targets,
+        'groups': groups,
         'snapshot': [],
         'effect_summary': f'Find {matched_total} FDRs maturing within {args.days} days.',
         'warnings': (
@@ -262,12 +322,21 @@ async def execute_find_fdrs(session: AsyncSession, actor: User, args: FindFdrsAr
     preview = await preview_find_fdrs(session, actor, args)
     targets = preview.get('targets', [])
     metadata = preview.get('result_metadata') or {}
-    return {
+    result = {
         'found': metadata.get('matched_total', len(targets)),
         'returned_count': len(targets),
         'truncated': metadata.get('truncated', False),
         'results': targets,
     }
+    if args.group_by_institution:
+        groups: dict[str, list[dict]] = {}
+        for target in targets:
+            groups.setdefault(target['institution_name'], []).append(target)
+        result['grouped_by_institution'] = [
+            {'institution': name, 'count': len(records), 'records': records}
+            for name, records in sorted(groups.items())
+        ]
+    return result
 
 
 async def preview_analyze_maturing_discrepancies(session:AsyncSession,actor:User,
@@ -360,15 +429,23 @@ async def execute_list_unresolved_discrepancies(session:AsyncSession,actor:User,
 
 
 async def preview_list_recent_fdrs(session: AsyncSession, actor: User, args: ListRecentFdrsArgs) -> dict:
-    query = select(FDR)
+    filters = []
     if actor.role == Role.INSTITUTION.value:
-        query = query.where(FDR.institution_id == actor.institution_id)
+        filters.append(FDR.institution_id == actor.institution_id)
     if args.state:
-        query = query.where(FDR.status == args.state)
-    rows = list((await session.scalars(query.order_by(FDR.id.desc()).limit(args.limit))).all())
+        filters.append(FDR.status == args.state)
+    total = await session.scalar(select(func.count(FDR.id)).where(*filters)) or 0
+    rows = list((await session.scalars(
+        select(FDR).where(*filters).order_by(FDR.id.desc()).limit(args.limit)
+    )).all())
+    duplicate_numbers = {
+        number for number, count in Counter(row.fdr_number for row in rows).items()
+        if count > 1
+    }
     targets = [{
         'fdr_id': row.id,
         'fdr_number': row.fdr_number,
+        'duplicate_reference': row.fdr_number in duplicate_numbers,
         'bank_name': row.bank_name,
         'amount': float(row.amount),
         'issue_date': row.issue_date.isoformat() if row.issue_date else None,
@@ -385,15 +462,27 @@ async def preview_list_recent_fdrs(session: AsyncSession, actor: User, args: Lis
         'snapshot': [],
         'effect_summary': f'Retrieve the {len(targets)} most recently created authorized FDR record(s)'
             + (f' with status {args.state}.' if args.state else '.'),
-        'warnings': [] if targets else ['No FDR records are available in your authorized data scope.'],
-        'result_metadata': {'returned_count': len(targets), 'requested_count': args.limit},
+        'warnings': (
+            ['No FDR records are available in your authorized data scope.'] if not targets
+            else ['The result is capped at 500 records; narrow the request to inspect all matching records.']
+            if total > len(targets) else []
+        ),
+        'result_metadata': {
+            'total_count': total, 'returned_count': len(targets),
+            'requested_count': args.limit, 'truncated': total > len(targets),
+        },
     }
 
 
 async def execute_list_recent_fdrs(session: AsyncSession, actor: User, args: ListRecentFdrsArgs,
                                    plan: dict, progress_cb: Optional[Callable] = None) -> dict:
-    records = (await preview_list_recent_fdrs(session, actor, args))['targets']
-    return {'count': len(records), 'records': records}
+    preview = await preview_list_recent_fdrs(session, actor, args)
+    records = preview['targets']
+    metadata = preview.get('result_metadata') or {}
+    return {
+        'count': len(records), 'total_count': metadata.get('total_count', len(records)),
+        'truncated': metadata.get('truncated', False), 'records': records,
+    }
 
 
 # 2. list_cases(state)
@@ -423,7 +512,9 @@ async def preview_list_cases(session: AsyncSession, actor: User, args: ListCases
 
 
 async def execute_list_cases(session: AsyncSession, actor: User, args: ListCasesArgs, plan: dict, progress_cb: Optional[Callable] = None) -> dict:
-    return {'count': len(plan.get('resolved_targets', [])), 'cases': plan.get('resolved_targets', [])}
+    fresh = await preview_list_cases(session, actor, args)
+    cases = fresh.get('targets', [])
+    return {'count': len(cases), 'cases': cases}
 
 
 # 3. explain_case_status(fdr)
@@ -590,7 +681,8 @@ async def preview_summarize_failed_notifications(session: AsyncSession, actor: U
 
 
 async def execute_summarize_failed_notifications(session: AsyncSession, actor: User, args: SummarizeFailedNotificationsArgs, plan: dict, progress_cb: Optional[Callable] = None) -> dict:
-    targets = plan.get('resolved_targets', [])
+    fresh = await preview_summarize_failed_notifications(session, actor, args)
+    targets = fresh.get('targets', [])
     by_channel: dict[str, int] = {}
     for t in targets:
         ch = t.get('channel', 'unknown')
@@ -599,15 +691,36 @@ async def execute_summarize_failed_notifications(session: AsyncSession, actor: U
 
 
 # 5. recheck_document(fdr) — confirmed mutating workflow reprocess
+async def _resolve_or_create_workflow(session: AsyncSession, fdr: FDR) -> WorkflowInstance:
+    try:
+        return await resolve_workflow_for_fdr(session, fdr.id)
+    except NotFound:
+        from app.services.workflow_state_service import get_or_create_workflow
+        return await get_or_create_workflow(session, fdr)
+
+
 async def preview_recheck_document(session: AsyncSession, actor: User, args: RecheckDocumentArgs) -> dict:
-    if bool(args.fdr_ref) == bool(args.limit):
+    provided = sum([bool(args.fdr_ref), bool(args.limit), args.fdr_ids is not None])
+    if provided != 1:
         raise InvalidStateTransition(
             'Provide either explicit FDR reference(s) or a recent-record limit for verification.'
         )
-    if args.limit:
+    if args.fdr_ids is not None:
+        if not args.fdr_ids or len(args.fdr_ids) > 20:
+            raise InvalidStateTransition(
+                'Verification supports 1 to 20 explicitly identified or recently created FDRs per request.'
+            )
+        query = select(FDR).where(FDR.id.in_(args.fdr_ids))
+        if actor.role == Role.INSTITUTION.value:
+            query = query.where(FDR.institution_id == actor.institution_id)
+        by_id = {row.id: row for row in (await session.scalars(query)).all()}
+        selected_fdrs = [by_id[fid] for fid in args.fdr_ids if fid in by_id]
+    elif args.limit:
         query = select(FDR)
         if actor.role == Role.INSTITUTION.value:
             query = query.where(FDR.institution_id == actor.institution_id)
+        if args.state:
+            query = query.where(FDR.status == args.state)
         rows = list((await session.scalars(
             query.order_by(FDR.id.desc()).limit(args.limit)
         )).all())
@@ -623,11 +736,37 @@ async def preview_recheck_document(session: AsyncSession, actor: User, args: Rec
         ]
     if not selected_fdrs:
         raise InvalidStateTransition('No FDR records matched the verification request.')
+    selected_ids = [fdr.id for fdr in selected_fdrs]
+    if len(selected_ids) != len(set(selected_ids)):
+        raise InvalidStateTransition(
+            'The request selected the same FDR database record more than once. '
+            'Remove repeated references and retry.'
+        )
+    duplicate_numbers = {
+        number for number, count in Counter(fdr.fdr_number for fdr in selected_fdrs).items()
+        if count > 1
+    }
     targets = []
     snapshot = []
     for fdr in selected_fdrs:
-        workflow = await resolve_workflow_for_fdr(session, fdr.id)
-        targets.append({'fdr_id': fdr.id, 'fdr_number': fdr.fdr_number, 'workflow_id': workflow.id})
+        workflow = await _resolve_or_create_workflow(session, fdr)
+        if workflow.execution_state in {
+            ExecutionState.RUNNING.value, ExecutionState.RETRYING.value,
+        }:
+            raise InvalidStateTransition(
+                f'FDR record #{fdr.id} ({fdr.fdr_number}) already has a workflow running. '
+                'Wait for it to finish before requesting another verification run.'
+            )
+        targets.append({
+            'fdr_id': fdr.id,
+            'fdr_number': fdr.fdr_number,
+            'duplicate_reference': fdr.fdr_number in duplicate_numbers,
+            'bank_name': fdr.bank_name,
+            'amount': float(fdr.amount),
+            'maturity_date': fdr.maturity_date.isoformat() if fdr.maturity_date else None,
+            'record_status': fdr.status,
+            'workflow_id': workflow.id,
+        })
         snapshot.append({
             'fdr_id': fdr.id, 'workflow_id': workflow.id, 'legacy_status': fdr.status,
             'workflow_version': workflow.workflow_version, 'execution_state': workflow.execution_state
@@ -648,14 +787,69 @@ async def preview_recheck_document(session: AsyncSession, actor: User, args: Rec
 
 async def execute_recheck_document(session: AsyncSession, actor: User, args: RecheckDocumentArgs, plan: dict, progress_cb: Optional[Callable] = None) -> dict:
     from app.services.workflow_state_service import start_new_execution
-    results = []
     targets = plan.get('resolved_targets', [])
-    for idx, target in enumerate(targets):
-        if progress_cb:
-            await progress_cb(f"Rechecking document for {target['fdr_number']} ({idx+1}/{len(targets)})", {'step': idx + 1, 'target': target})
-        fdr = await session.get(FDR, target['fdr_id'])
-        wf = await start_new_execution(session, fdr, actor.id, 'Command Center recheck_document', f"cmd-recheck-{target['fdr_id']}-{datetime.now().timestamp()}")
-        results.append({'fdr_number': target['fdr_number'], 'new_workflow_id': wf.id, 'execution_version': wf.execution_version})
+    target_ids = [target.get('fdr_id') for target in targets]
+    if not targets or any(not isinstance(target_id, int) for target_id in target_ids):
+        raise InvalidStateTransition('The verification target list is invalid. Rebuild the plan and retry.')
+    if len(target_ids) != len(set(target_ids)):
+        raise InvalidStateTransition(
+            'The verification plan contains the same database record more than once. '
+            'No workflow was started; rebuild the plan with distinct records.'
+        )
+
+    # Revalidate the complete batch immediately before mutation. The nested
+    # transaction guarantees that a later target failure rolls back every
+    # workflow/outbox/audit write from this batch.
+    results = []
+    command_marker = plan.get('_command_id')
+    async with session.begin_nested():
+        query = select(FDR).where(FDR.id.in_(target_ids)).order_by(FDR.id)
+        if session.get_bind().dialect.name == 'postgresql':
+            query = query.with_for_update()
+        if actor.role == Role.INSTITUTION.value:
+            query = query.where(FDR.institution_id == actor.institution_id)
+        records = list((await session.scalars(query)).all())
+        records_by_id = {fdr.id: fdr for fdr in records}
+        if len(records_by_id) != len(target_ids):
+            raise InvalidStateTransition(
+                'One or more selected FDR records are no longer available in your authorized scope. '
+                'No workflow was started; rebuild the plan.'
+            )
+
+        # Preflight all latest workflow states before enqueueing any target.
+        for target in targets:
+            fdr = records_by_id[target['fdr_id']]
+            workflow = await _resolve_or_create_workflow(session, fdr)
+            if workflow.execution_state in {
+                ExecutionState.RUNNING.value, ExecutionState.RETRYING.value,
+            }:
+                raise InvalidStateTransition(
+                    f'FDR record #{fdr.id} ({fdr.fdr_number}) already has a workflow running. '
+                    'No workflow was started; wait for it to finish and retry.'
+                )
+
+        for idx, target in enumerate(targets):
+            if progress_cb:
+                await progress_cb(
+                    f"Queueing recheck for FDR record #{target['fdr_id']} "
+                    f"({idx + 1}/{len(targets)})",
+                    {'step': idx + 1, 'target': target},
+                )
+            fdr = records_by_id[target['fdr_id']]
+            dedupe = (
+                f"command-{command_marker}-recheck-{target['fdr_id']}"
+                if command_marker is not None
+                else f"cmd-recheck-{target['fdr_id']}-{datetime.now().timestamp()}"
+            )
+            wf = await start_new_execution(
+                session, fdr, actor.id, 'Command Center recheck_document', dedupe,
+            )
+            results.append({
+                'fdr_id': fdr.id,
+                'fdr_number': fdr.fdr_number,
+                'new_workflow_id': wf.id,
+                'execution_version': wf.execution_version,
+            })
     return {'rechecked_count': len(results), 'cases': results}
 
 
@@ -722,7 +916,8 @@ async def preview_pause_case(session: AsyncSession, actor: User, args: PauseCase
 async def execute_pause_case(session: AsyncSession, actor: User, args: PauseCaseArgs, plan: dict, progress_cb: Optional[Callable] = None) -> dict:
     from app.services.workflow_action_service import pause_workflow
     target = plan.get('resolved_targets', [])[0]
-    wf = await pause_workflow(session, target['workflow_id'], actor, args.reason, f"cmd-pause-{target['workflow_id']}")
+    cmd_marker = plan.get('_command_id', int(datetime.now(timezone.utc).timestamp() * 1000))
+    wf = await pause_workflow(session, target['workflow_id'], actor, args.reason, f"cmd-{cmd_marker}-pause-{target['workflow_id']}")
     return {'workflow_id': wf.id, 'execution_state': wf.execution_state}
 
 
@@ -744,7 +939,8 @@ async def preview_resume_case(session: AsyncSession, actor: User, args: ResumeCa
 async def execute_resume_case(session: AsyncSession, actor: User, args: ResumeCaseArgs, plan: dict, progress_cb: Optional[Callable] = None) -> dict:
     from app.services.workflow_action_service import resume_workflow
     target = plan.get('resolved_targets', [])[0]
-    wf = await resume_workflow(session, target['workflow_id'], actor, args.reason, f"cmd-resume-{target['workflow_id']}")
+    cmd_marker = plan.get('_command_id', int(datetime.now(timezone.utc).timestamp() * 1000))
+    wf = await resume_workflow(session, target['workflow_id'], actor, args.reason, f"cmd-{cmd_marker}-resume-{target['workflow_id']}")
     return {'workflow_id': wf.id, 'execution_state': wf.execution_state}
 
 
@@ -873,7 +1069,7 @@ TOOLS: Dict[str, ToolDefinition] = {
         required_roles={Role.AICTE_OFFICIAL.value, Role.ADMIN.value, Role.INSTITUTION.value},
         description='List recently created FDRs visible to the authenticated caller, optionally filtered by record status.',
         category='record_lookup',
-        max_batch_size=50,
+        max_batch_size=500,
         is_bulk=False,
         confirmation_check=lambda args, targets: False,
         preview=preview_list_recent_fdrs,
@@ -919,6 +1115,8 @@ TOOLS: Dict[str, ToolDefinition] = {
         tool_type='read',
         args_model=ListCasesArgs,
         required_roles={Role.AICTE_OFFICIAL.value, Role.ADMIN.value, Role.INSTITUTION.value},
+        description='List FDR workflow cases matching the requested lifecycle or business status within caller scope.',
+        category='workflow_lookup',
         max_batch_size=200,
         is_bulk=False,
         confirmation_check=lambda args, targets: False,
@@ -930,6 +1128,7 @@ TOOLS: Dict[str, ToolDefinition] = {
         tool_type='read',
         args_model=ExplainCaseStatusArgs,
         required_roles={Role.AICTE_OFFICIAL.value, Role.ADMIN.value, Role.INSTITUTION.value},
+        description='Explain the recorded workflow and verification status for one authorized FDR case.',
         max_batch_size=1,
         is_bulk=False,
         confirmation_check=lambda args, targets: False,
@@ -941,6 +1140,7 @@ TOOLS: Dict[str, ToolDefinition] = {
         tool_type='read',
         args_model=GetFdrDetailsArgs,
         required_roles={Role.AICTE_OFFICIAL.value, Role.ADMIN.value, Role.INSTITUTION.value},
+        description='Retrieve one authorized FDR case by its reference, including recorded fields, verification evidence, and discrepancy observations.',
         max_batch_size=1,
         is_bulk=False,
         confirmation_check=lambda args, targets: False,
@@ -952,6 +1152,8 @@ TOOLS: Dict[str, ToolDefinition] = {
         tool_type='read',
         args_model=SummarizeFailedNotificationsArgs,
         required_roles={Role.AICTE_OFFICIAL.value, Role.ADMIN.value, Role.INSTITUTION.value},
+        description='Summarize failed or uncertain notification delivery attempts, optionally filtered by channel and time window.',
+        category='delivery_monitoring',
         max_batch_size=200,
         is_bulk=False,
         confirmation_check=lambda args, targets: False,
@@ -1042,8 +1244,8 @@ def validate_tool_registry(registry: Dict[str, ToolDefinition] | None = None) ->
             raise ValueError(f"Registered capability key '{key}' does not match its declared name.")
         if not isinstance(tool.args_model, type) or not issubclass(tool.args_model, BaseModel):
             raise ValueError(f"Capability '{key}' must define a Pydantic input model.")
-        if not tool.description.strip() or not tool.category.strip():
-            raise ValueError(f"Capability '{key}' must define a description and category.")
+        if not tool.description.strip() or not tool.category.strip() or not tool.side_effect_class.strip():
+            raise ValueError(f"Capability '{key}' must define description, category, and side-effect metadata.")
         if not tool.required_roles or not tool.required_roles.issubset(valid_roles):
             raise ValueError(f"Capability '{key}' has an invalid authorization policy.")
         if tool.risk_class not in valid_risks or tool.approval_policy not in valid_approvals:
@@ -1061,6 +1263,8 @@ def validate_tool_registry(registry: Dict[str, ToolDefinition] | None = None) ->
             raise ValueError(f"Capability '{key}' must declare a bounded retry policy.")
         if not callable(tool.preview) or not callable(tool.execute) or not callable(tool.confirmation_check):
             raise ValueError(f"Capability '{key}' is missing a server-side adapter or approval check.")
+        if any(not isinstance(item, str) or not item.strip() for item in tool.prerequisites):
+            raise ValueError(f"Capability '{key}' has invalid prerequisite metadata.")
 
 
 def validate_tool_output(tool: ToolDefinition, result: Any) -> dict[str, Any]:
@@ -1068,58 +1272,3 @@ def validate_tool_output(tool: ToolDefinition, result: Any) -> dict[str, Any]:
     if not isinstance(result, dict):
         raise ValueError(f"Capability '{tool.name}' returned a non-object result.")
     return result
-
-
-# Mapping of Step 9.2 Action Schema intents to canonical tools
-INTENT_TO_TOOL = {
-    'LIST_UNRESOLVED_DISCREPANCIES':'list_unresolved_discrepancies',
-    'list_unresolved_discrepancies':'list_unresolved_discrepancies',
-    'GET_TASK_STATUS':'get_task_status','get_task_status':'get_task_status',
-    'ANALYZE_MATURING_DISCREPANCIES':'analyze_maturing_discrepancies',
-    'analyze_maturing_discrepancies':'analyze_maturing_discrepancies',
-    'FIND_MATURING': 'find_fdrs',
-    'find_maturing': 'find_fdrs',
-    'find_fdrs': 'find_fdrs',
-    
-    'RECHECK_DOCUMENT': 'recheck_document',
-    'recheck_document': 'recheck_document',
-    
-    'LIST_BY_STATE': 'list_cases',
-    'list_by_state': 'list_cases',
-    'list_cases': 'list_cases',
-    
-    'PREPARE_REMINDERS': 'prepare_reminders',
-    'prepare_reminders': 'prepare_reminders',
-    
-    'LIST_OVERDUE': 'list_cases',
-    'list_overdue': 'list_cases',
-    
-    'PAUSE_CASE': 'pause_case',
-    'pause_case': 'pause_case',
-    
-    'RESUME_CASE': 'resume_case',
-    'resume_case': 'resume_case',
-    
-    'RETRY_NODE': 'retry_node',
-    'retry_node': 'retry_node',
-    
-    'LIST_AWAITING_MY_APPROVAL': 'list_cases',
-    'list_awaiting_approval': 'list_cases',
-    'list_awaiting_my_approval': 'list_cases',
-    
-    'EXPLAIN_BLOCKED': 'explain_case_status',
-    'explain_blocked': 'explain_case_status',
-    'explain_case_status': 'explain_case_status',
-    'GET_FDR_DETAILS': 'get_fdr_details',
-    'get_fdr_details': 'get_fdr_details',
-    'COUNT_FDRS': 'count_fdrs',
-    'count_fdrs': 'count_fdrs',
-    'LIST_RECENT_FDRS': 'list_recent_fdrs',
-    'list_recent_fdrs': 'list_recent_fdrs',
-    
-    'SUMMARIZE_FAILED_NOTIFICATIONS': 'summarize_failed_notifications',
-    'summarize_failed_notifications': 'summarize_failed_notifications',
-    
-    'ESCALATE_CASES': 'escalate_cases',
-    'escalate_cases': 'escalate_cases',
-}

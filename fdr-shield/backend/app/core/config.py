@@ -67,6 +67,7 @@ class Settings(BaseSettings):
     rate_limit_commands_per_minute: int = 20
     rate_limit_assistant_per_minute: int = 20
     rate_limit_ocr_per_minute: int = 10
+    command_read_concurrency: int = 3
     rules_default_tz: str = 'Asia/Kolkata'
     # Demo-only toggle: reports anomaly detection as available in ML governance.
     # Set ML_ANOMALY_DEMO=true for presentations; leave false (default) in real deployments.
@@ -87,6 +88,8 @@ class Settings(BaseSettings):
             raise ValueError('COOKIE_SECURE must be enabled when COOKIE_SAMESITE=none.')
         if self.access_token_minutes < 1 or self.refresh_token_days < 1:
             raise ValueError('ACCESS_TOKEN_MINUTES and REFRESH_TOKEN_DAYS must be positive.')
+        if not 1 <= self.command_read_concurrency <= 32:
+            raise ValueError('COMMAND_READ_CONCURRENCY must be between 1 and 32.')
         self.jwt_algorithm=self.jwt_algorithm.strip().upper()
         if self.jwt_algorithm not in {'HS256','HS384','HS512'}:
             raise ValueError('JWT_ALGORITHM must be one of HS256, HS384, or HS512.')

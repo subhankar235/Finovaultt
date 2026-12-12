@@ -152,6 +152,40 @@ describe('NidhiTrack UI smoke tests', () => {
     expect(screen.queryByText('0% completed')).not.toBeInTheDocument();
   });
 
+  it('does not show stale planned substeps after a legacy worker reports task completion or failure', async () => {
+    const plannedPhases = [
+      { step: 1, label: 'Check authorization and prerequisites', status: 'pending' },
+      { step: 2, label: 'Run registered operation', status: 'pending' },
+      { step: 3, label: 'Validate and persist result', status: 'pending' },
+    ];
+    client.get.mockImplementation((url) => {
+      if (url === '/commands') return Promise.resolve({ data: [{
+        id: 41, raw_command: 'Review and verify one recent FDR', status: 'partially_completed',
+      }] });
+      if (url === '/commands/41') return Promise.resolve({ data: {
+        command_id: 41, status: 'partially_completed',
+        interpreted_plan: { steps: [
+          { step: 1, task_id: 'task-a', tool: 'list_recent_fdrs', execution_steps: plannedPhases },
+          { step: 2, task_id: 'task-b', tool: 'recheck_document', execution_steps: plannedPhases },
+        ] },
+        steps: [
+          { step: 1, task_id: 'task-a', tool: 'list_recent_fdrs', status: 'succeeded' },
+          { step: 2, task_id: 'task-b', tool: 'recheck_document', status: 'failed',
+            error: 'This operation could not be completed.' },
+        ],
+      } });
+      return Promise.reject(new Error(`Unexpected GET ${url}`));
+    });
+    renderWithQueryClient(<MemoryRouter><CommandCenter/></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Show previous results (1)' }));
+    fireEvent.click(screen.getByRole('button', { name: /Review and verify one recent FDR/ }));
+
+    expect(await screen.findByText('50% completed · 1 of 2 tasks · 1 of 2 steps')).toBeInTheDocument();
+    expect(screen.getAllByText('Task result (detailed phase status unavailable)')).toHaveLength(2);
+    expect(screen.getByText('This operation could not be completed.')).toBeInTheDocument();
+    expect(screen.queryByText('Check authorization and prerequisites')).not.toBeInTheDocument();
+  });
+
   it('disables a Command Center write confirmation once the command is queued', async () => {
     client.get.mockResolvedValue({ data: [] });
     client.post.mockImplementation((url) => url === '/commands/interpret'
@@ -179,9 +213,11 @@ describe('NidhiTrack UI smoke tests', () => {
       mode: 'action', command_id: 24, status: 'planned', plan_hash: 'multi-plan',
       interpreter: 'llm-structured-groq', requires_confirmation: true,
       plan: [
-        { step: 1, tool: 'find_fdrs', resolved_targets: [{ fdr_id: 5, fdr_number: 'FDR-5' }],
+        { step: 1, tool: 'find_fdrs', resolved_targets: [{ fdr_id: 5, fdr_number: 'FDR-5',
+          duplicate_reference: true, bank_name: 'SBI', amount: 1000, maturity_date: '2027-02-10' }],
           effect_summary: 'Find deposits maturing within 30 days.', requires_confirmation: false },
-        { step: 2, tool: 'prepare_reminders', resolved_targets: [{ fdr_id: 5, fdr_number: 'FDR-5' }],
+        { step: 2, tool: 'prepare_reminders', resolved_targets: [{ fdr_id: 5, fdr_number: 'FDR-5',
+          duplicate_reference: true, bank_name: 'SBI', amount: 1000, maturity_date: '2027-02-10' }],
           effect_summary: 'Prepare reminder drafts; no messages are sent.', requires_confirmation: true },
       ],
     } });
@@ -194,7 +230,8 @@ describe('NidhiTrack UI smoke tests', () => {
     expect(screen.getAllByText(/Task 2: Prepare reminder drafts/)).toHaveLength(2);
     expect(screen.queryByText(/Plan source:/)).not.toBeInTheDocument();
     expect(screen.getByText('Prepare reminder drafts; no messages are sent.')).toBeInTheDocument();
-    expect(screen.getAllByText('FDR-5', { exact: false })).toHaveLength(2);
+    expect(screen.getAllByText(/record #5/)).toHaveLength(1);
+    expect(screen.getByText(/duplicate FDR number; distinguish by record #/)).toBeInTheDocument();
   });
 
   it('renders grounded FDR answers without exposing internal provider details or raw JSON', async () => {
@@ -244,6 +281,43 @@ describe('NidhiTrack UI smoke tests', () => {
 
     expect(await screen.findByText('There are 12 FDR records.')).toBeInTheDocument();
     expect(screen.getByText('Here are the 2 most recently created FDR records.')).toBeInTheDocument();
+  });
+
+  it('renders actual structured FDR rows and honors grouping returned by the tool', async () => {
+    client.get.mockImplementation((url) => {
+      if (url === '/commands') return Promise.resolve({ data: [{
+        id: 19, raw_command: 'Find maturing FDRs grouped by institution', status: 'succeeded',
+      }] });
+      if (url === '/commands/19') return Promise.resolve({ data: {
+        command_id: 19, status: 'succeeded',
+        result_summary: 'Found one maturing FDR.',
+        steps: [{
+          step: 1, task_id: 'maturing', tool: 'find_fdrs', status: 'succeeded',
+          result: {
+            answer: 'Found one maturing FDR.',
+            data: {
+              found: 1, truncated: false,
+              grouped_by_institution: [{
+                institution: 'Actual College',
+                count: 1,
+                records: [{
+                  fdr_id: 73, fdr_number: 'FDR-REAL-73', bank_name: 'SBI',
+                  amount: 25000, maturity_date: '2027-02-01',
+                }],
+              }],
+            },
+          },
+        }],
+      } });
+      return Promise.reject(new Error(`Unexpected GET ${url}`));
+    });
+    renderWithQueryClient(<MemoryRouter><CommandCenter/></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Show previous results (1)' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Find maturing FDRs grouped by institution/ }));
+
+    expect(await screen.findByText(/Tool records · showing 1 of 1/)).toBeInTheDocument();
+    expect(screen.getByText(/Actual College · 1/)).toBeInTheDocument();
+    expect(screen.getByText('FDR-REAL-73').closest('li')).toHaveTextContent('Actual College');
   });
 
   it('accepts a supported upload and reports the selected file', () => {

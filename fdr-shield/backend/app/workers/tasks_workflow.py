@@ -18,7 +18,7 @@ from app.models.institution import Institution
 from app.models.notification import Notification
 from app.models.user import User
 from app.models.workflow import (CorrectionRequest, ExceptionItem,
-    CommandExecution, VerificationRun, WorkflowCheckpoint, WorkflowEvent,
+    VerificationRun, WorkflowCheckpoint, WorkflowEvent,
     WorkflowInstance, WorkflowNodeExecution)
 from app.services import bank_verification_service, fraud_service, ocr_service, trust_score_service
 from app.services.validation_service import make_extraction_result, validate_fdr
@@ -58,33 +58,6 @@ async def _dispatch_outbox():
 @celery_app.task(name='app.workers.tasks_workflow.process_workflow', acks_late=True)
 def process_workflow(workflow_instance_id: int) -> None:
     run_async_task(_process_workflow(workflow_instance_id))
-
-
-@celery_app.task(name='app.workers.tasks_workflow.process_command',acks_late=True)
-def process_command(command_id: int) -> None:
-    run_async_task(_process_command(command_id))
-
-
-async def _process_command(command_id: int):
-    from app.services.command_service import execute
-    try:
-        async with SessionLocal() as session:
-            await execute(session,command_id)
-            await session.commit()
-    except Exception as exc:
-        logger.exception('Command execution failed command=%s',command_id)
-        async with SessionLocal() as session:
-            command=await session.get(CommandExecution,command_id)
-            if command and command.status in {'confirmed','running'}:
-                previous=command.status;command.status='failed'
-                # Keep traceback/exception detail in protected worker logs only.
-                command.result_summary=(
-                    "We couldn't complete this command. Please retry; if it keeps failing, "
-                    f"contact support with command #{command.id}."
-                )
-                await record(session,command.user_id,'command',command.id,'COMMAND_FAILED','worker',
-                    {'status':[previous,'failed']},actor_type='system')
-                await session.commit()
 
 
 @celery_app.task(name='app.workers.tasks_workflow.recover_expired_leases')
