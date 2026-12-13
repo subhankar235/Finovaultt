@@ -1,12 +1,23 @@
 <div align="center">
 
+publish-fdr-shield
+**AICTE security-deposit & Fixed Deposit Receipt (FDR) management, with workflow automation, OCR-assisted verification and a guard-railed natural-language Command Center.**
+=======
 # FDR Shield
+ main
 
 ### Intelligent FDR Lifecycle Management for Institutional Compliance
 **From FDR submission to verified closure.**
 
 A role-based portal that digitizes the lifecycle of institutional security deposits and Fixed Deposit Receipts (FDRs) for AICTE: submission, document intelligence, discrepancy detection, official scrutiny, maturity monitoring, and renewal or release.
 
+ publish-fdr-shield
+![NidhiTrack public landing page](docs/screenshots/landing.png)
+
+*Public landing page — `PublicLandingPage.jsx`, served at `/` before sign-in.*
+
+---
+=======
 ![Smart India Hackathon](https://img.shields.io/badge/Smart%20India%20Hackathon-SIH-0B3D91?style=flat-square)
 ![Category](https://img.shields.io/badge/GovTech%20%7C%20RegTech-1565C0?style=flat-square)
 ![Bank Verification](https://img.shields.io/badge/Bank%20Verification-Simulated-F9A825?style=flat-square)
@@ -81,6 +92,7 @@ Managing institutional security deposits held as FDRs involves several recurring
 ## Our Approach
 
 FDR Shield treats FDR handling as an **integrated workflow** rather than a document upload portal:
+ main
 
 - **Structured submission** of declared FDR details with supporting documents.
 - **Document intelligence:** OCR extraction compared against declared values, with evidence for every mismatch.
@@ -112,11 +124,20 @@ A bank verification adapter calls a **simulated** bank service. It demonstrates 
 ### Role-Based Access and Account Approval
 Institutions, AICTE Officials, and Super Admins have distinct permissions. New accounts stay pending until approved. Authorization is enforced by the backend, not only by hidden frontend routes.
 
+ publish-fdr-shield
+# 2. Build and start
+docker compose up --build -d
+=======
 ---
+ main
 
 ## Product Walkthrough
 
+ publish-fdr-shield
+> Use **one host consistently** (`localhost` *or* `127.0.0.1`, never both) so cookies stay in the same scope.
+=======
 > No screenshots are referenced yet, because none were available to verify. Capture genuine screens from the running app, place them under `docs/assets/`, and replace each placeholder with an image link.
+ main
 
 | # | Screen | Suggested file | What to highlight |
 |---|---|---|---|
@@ -131,6 +152,42 @@ Institutions, AICTE Officials, and Super Admins have distinct permissions. New a
 
 ## How the Workflow Works
 
+ publish-fdr-shield
+Created by `python -m scripts.seed`. **Development only.** Password for all: `DemoPass123!`
+
+| Role | Email |
+|---|---|
+| Institution 1 | `institution1@example.test` |
+| Institutions 2–5 | `institution2@example.test` … `institution5@example.test` |
+| AICTE Official | `officer@example.test` or `chief@example.test` |
+| Super Admin | `admin@example.test` |
+
+1. **Upload.** Sign in as `institution1@example.test` and upload a scan. Seed adds 15 sample records and copies genuine SBI, HDFC and PNB reference scans into `backend/sample_scans`. Text-only negative samples live in `backend/tests/fixtures/negative_samples/`.
+2. **Extract & verify.** With Ollama configured, OCR extracts fields; otherwise enter them manually. Declared values are compared with the mock bank and the trust badge updates.
+3. **Review.** Sign in as `officer@example.test`, inspect the SplitViewer, approve or reject. As `admin@example.test`, fire `POST /api/v1/notifications/test?fdr_id=<id>&stage=T-90` and check Mailhog.
+4. **Refund.** Request a refund on a matured, verified FDR, then approve/reject as either AICTE Official. Audit entries appear in the Bureau portal.
+
+Prefer automation? `docker compose exec backend python -m scripts.demo_flow` runs the whole sequence (upload → verify → approve → T-90 alert → Mailhog check → refund). The matching pytest integration test is opt-in: `FDR_INTEGRATION_URL=http://localhost:8000`.
+
+## Configuration reference
+
+`backend/.env.example` holds development-only Compose values and **no keys**. Copy it to the ignored `backend/.env`. Compose loads `backend/.env` as overrides.
+
+| Variable | Purpose | Notes |
+|---|---|---|
+| `JWT_SECRET` | Token signing | **Required**, ≥ 32 chars |
+| `ACCESS_TOKEN_MINUTES` / `REFRESH_TOKEN_DAYS` | Session lifetimes | Defaults `720` / `30` |
+| `APP_ENV` | `dev`, `test`, `prod` | Seeding is blocked outside dev/test |
+| `COOKIE_SECURE`, `FRONTEND_ORIGIN`, `CORS_ORIGINS`, `MFA_ENCRYPTION_KEY` | Production hardening | All required in prod, behind HTTPS |
+| `SUPER_ADMIN_SETUP_SECRET` | Enables `/super-admin/setup` | Remove after setup |
+| `OCR_ENGINE`, `OCR_SPACE_API_KEY`, `OCR_SPACE_ENGINE`, `OCR_SPACE_LANGUAGE`, `OCR_SPACE_TIMEOUT_SECONDS` | OCR.space OCR | Development/Compose default: `ocr_space`, Engine 3 for table accuracy; add a free key to `backend/.env` |
+| `OLLAMA_BASE_URL`, `OLLAMA_MODEL`, `OLLAMA_API_KEY`, `OLLAMA_TIMEOUT`, `OCR_FORMAT_CHECK` | Optional Ollama OCR | Select with `OCR_ENGINE=ollama_vision`; Ollama provides the optional format screen |
+| `COMMAND_LLM_ENABLED`, `COMMAND_LLM_GROQ_*`, `COMMAND_LLM_GEMINI_*`, `COMMAND_LLM_OPENROUTER_*`, `COMMAND_LLM_PROVIDER_TIMEOUT` | Command Center LLM | Separate from OCR; disabled by default; tries configured providers Groq → Gemini → OpenRouter |
+| `STORAGE_BACKEND` | `s3` or `local` | |
+| `S3_ENDPOINT`, `S3_PUBLIC_ENDPOINT`, `S3_REGION`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_BUCKET` | Object storage | See [storage](#document-storage-minio--neon) |
+| `POSTGRES_HOST_PORT` | Host port for Postgres | Default `5434` |
+| `CELERY_TASK_ALWAYS_EAGER` | Inline workflows (no Redis/worker) | Local dev only |
+=======
 The lifecycle below uses **proposed state names**. Align them with the enum values in the code.
 
 ```mermaid
@@ -153,6 +210,7 @@ stateDiagram-v2
     Released --> [*]
     Rejected --> [*]
 ```
+ main
 
 ---
 
@@ -376,11 +434,22 @@ flowchart LR
 
 See the state diagram under [How the Workflow Works](#how-the-workflow-works).
 
+ publish-fdr-shield
+A natural-language interface available in all three portals. Users can phrase FDR requests in their own words, and the LLM can compose up to five registered tools into one proposed plan. The LLM **interprets**; the server **decides**.
+=======
 ---
+ main
 
 ## Technology Stack
 
-> Fill from `package.json` and `requirements.txt`. List only what the repository uses.
+ publish-fdr-shield
+1. The LLM maps varied wording to a typed, allowlisted intent (JSON is requested in the prompt and strictly validated server-side).
+2. The server validates every proposed tool and argument, enforces role and institution scope, resolves case references, previews effects, and shows the complete plan.
+3. Mutating operations require confirmation; results persist in `command_executions`. Pending work is never shown as complete.
+4. For read-only FDR questions, the server queries PostgreSQL first and gives only the bounded result to the LLM to phrase the answer (up to 200 maturity matches per query; larger totals are counted and flagged as capped).
+5. If an LLM provider is missing, slow or returns invalid output, the next configured provider is tried; if all fail, the UI labels a deterministic, database-grounded **fallback**.
+=======
+ main
 
 | Layer | Technology | Responsibility |
 |---|---|---|
@@ -407,20 +476,44 @@ Only approved users can access protected functionality. The backend enforces thi
 
 ## Quick Start
 
+ publish-fdr-shield
+```text
+COMMAND_LLM_ENABLED=true
+COMMAND_LLM_PROVIDER_TIMEOUT=15
+COMMAND_LLM_GROQ_API_KEY=<your Groq key>
+COMMAND_LLM_GEMINI_API_KEY=<your Gemini key>
+COMMAND_LLM_OPENROUTER_API_KEY=<your OpenRouter key>
+```
+
+Provider URLs and default models are listed in `backend/.env.example`; override model names if provider availability changes. Put keys only in backend environment secrets. Ollama settings are OCR-only and are not read by the Command Center.
+
+Conversations are persisted per user; follow-up context is bounded and used only for reference resolution, while case facts are always re-read through scoped tools. Run `python -m alembic upgrade head` on existing deployments to add the conversation identifier column.
+=======
 > Commands below are **unverified templates**. Replace each with the repository's actual command and remove this note once tested.
 
 ### Prerequisites
+ main
 
 - Node.js `VERIFY version`
 - Python `VERIFY version`
 - PostgreSQL `VERIFY version`
 
+ publish-fdr-shield
+Development/Compose defaults to `OCR_ENGINE=ocr_space` and `OCR_SPACE_ENGINE=3`, OCR.space's accuracy-focused engine for tables and forms. Its free tier has a smaller monthly allowance for Engine 3 than Engine 2; set `OCR_SPACE_ENGINE=2` if you need more monthly conversions. Create a free OCR.space API key and set `OCR_SPACE_API_KEY` in the ignored `backend/.env`; the key is sent only by the backend in an HTTPS header. OCR.space's free API currently limits each image to 1 MB, so rendered pages are recompressed before upload. Up to two pages are submitted separately per preview.
+
+- Scans are sent to OCR.space for extraction. Only use it if your organization permits sending these documents to an external provider.
+- OCR.space extracts text and parses likely fields but does not perform the generic FDR format screen; the UI displays “not checked.”
+- To use Ollama instead, set `OCR_ENGINE=ollama_vision` and configure `OLLAMA_BASE_URL`, `OLLAMA_MODEL`, and `OLLAMA_API_KEY`. With `OCR_FORMAT_CHECK=true`, Ollama also provides a bank-neutral, **advisory** FDR-like format screen.
+- Offline EasyOCR/Tesseract modes extract fields but skip the visual format screen.
+- No sample or dummy extraction is returned. If the key is missing, provider fails, or no text is recognized, preview clearly falls back to manual entry; the record stays **unverified**.
+=======
 ### 1. Clone
 
 ```bash
 git clone https://github.com/<owner>/<repo>.git
 cd <repo>
 ```
+ main
 
 ### 2. Configure environment
 
@@ -456,7 +549,11 @@ npm run dev   # VERIFY script name
 
 ---
 
+ publish-fdr-shield
+**Requires:** Python 3.11+, Node.js 20+. PostgreSQL/Redis are optional (SQLite + Celery eager mode supported).
+=======
 ## Implementation Status
+ main
 
 Statuses are provisional until checked against the code.
 
@@ -505,6 +602,15 @@ This project has not been penetration-tested and makes no claim of encryption at
 └── README.md
 ```
 
+ publish-fdr-shield
+Notes:
+- The Vite proxy defaults to `http://localhost:8000`; override with `VITE_API_PROXY_TARGET`.
+- Eager mode runs the workflow **inline on upload** (the request waits). Don't run a Celery worker alongside it. Local development only.
+- Still requires a working OCR provider (or manual entry) and document storage. The agent LLM stays on deterministic fallback until configured.
+- Mailhog is optional; alerts are recorded even if SMTP is down.
+
+## Testing & verification
+=======
 Replace with the actual tree.
 
 ## Roadmap
@@ -519,6 +625,7 @@ Replace with the actual tree.
 - [ ] Docker Compose deployment
 - [ ] Automated authorization and IDOR tests
 - [ ] Accessibility review
+ main
 
 ## Known Limitations
 
@@ -539,6 +646,21 @@ Released under the [MIT License](LICENSE). Copyright (c) 2026 `<Your Name or Tea
 
 | Name | Role |
 |---|---|
+ publish-fdr-shield
+| API won't start | `JWT_SECRET` missing or shorter than 32 chars in `backend/.env` |
+| Randomly logged out / cookies missing | Mixing `localhost` and `127.0.0.1`; use one consistently |
+| Port 5432 conflict | Compose exposes Postgres on host `5434` by default; change via `POSTGRES_HOST_PORT` |
+| Document links don't open in browser | `S3_PUBLIC_ENDPOINT` not browser-reachable |
+| OCR preview errors | Check the selected provider's key/quota (`OCR_SPACE_API_KEY` by default); manual entry remains available and the record stays unverified |
+| Command Center says "fallback" | Agent LLM disabled, unreachable, timed out or returned invalid output |
+| Status screens empty after DB upgrade | Run `python -m scripts.backfill_workflows` |
+| Invite / reset link not received | Check Mailhog at http://localhost:8025 |
+| `/super-admin/setup` unavailable | Secret not set, or an Admin/Super Admin already exists |
+| Inline workflow stuck locally | Don't run a Celery worker together with `CELERY_TASK_ALWAYS_EAGER=true` |
+
+---
+=======
 | `TODO` | `TODO` |
+ main
 
 Smart India Hackathon `<year>` · Problem Statement `<ID>`

@@ -15,7 +15,7 @@ from app.core.exceptions import InvalidStateTransition
 from app.models import FDR, Institution, User
 from app.models.notification import Notification
 from app.models.document import Document
-from app.models.workflow import (CorrectionRequest, NotificationDeliveryAttempt, OutboxEvent,
+from app.models.workflow import (CorrectionRequest, ExceptionItem, NotificationDeliveryAttempt, OutboxEvent,
     VerificationRun, WorkflowEvent, WorkflowInstance, WorkflowNodeExecution)
 from app.schemas.fdr import FDRCreate
 from app.services import outbox_service
@@ -227,7 +227,7 @@ def test_correction_upload_resumes_with_new_document_version_and_keeps_old_resul
         monkeypatch.setattr(storage_client,'put',lambda *args:None)
         class FakeFile:
             filename='corrected.pdf';content_type='application/pdf'
-            async def read(self): return b'%PDF-1.7 corrected content'
+            async def read(self, size=-1): return b'%PDF-1.7 corrected content'
         async with factory() as session:
             inst=Institution(aicte_id='P15-CORRECTION',name='Correction College',state='Delhi',head_name='P',
                 contact_email='correction@example.test',contact_phone='9000000012',status='active')
@@ -273,7 +273,7 @@ def test_first_scan_attached_to_existing_fdr_queues_verification_reprocessing(mo
         monkeypatch.setattr(storage_client,'put',lambda *args:None)
         class FakeFile:
             filename='receipt.pdf';content_type='application/pdf'
-            async def read(self): return b'%PDF-1.7 receipt content'
+            async def read(self, size=-1): return b'%PDF-1.7 receipt content'
         async with factory() as session:
             inst=Institution(aicte_id='P15-MISSING-SCAN',name='Missing Scan College',state='Delhi',head_name='P',
                 contact_email='missing-scan@example.test',contact_phone='9000000013',status='active')
@@ -348,7 +348,7 @@ def test_verification_report_exposes_safe_ocr_workflow_diagnostics(monkeypatch):
     asyncio.run(run())
 
 
-def test_mismatch_pipeline_creates_one_correction_notification(monkeypatch):
+def test_mismatch_pipeline_routes_to_official_review_without_unjustified_correction(monkeypatch):
     async def run():
         engine=create_async_engine('sqlite+aiosqlite:///:memory:',poolclass=StaticPool,
             connect_args={'check_same_thread':False})
@@ -386,12 +386,19 @@ def test_mismatch_pipeline_creates_one_correction_notification(monkeypatch):
         monkeypatch.setattr(tasks_workflow,'SessionLocal',factory)
         monkeypatch.setattr(storage_client,'get',lambda key:b'%PDF-mismatch')
         monkeypatch.setattr(ocr_service,'extract_fdr_fields',fake_ocr)
+        async def no_source_spans(*args,**kwargs): return []
+        monkeypatch.setattr(ocr_service,'extract_source_spans',no_source_spans)
         monkeypatch.setattr(bank_verification_service,'verify_with_bank',fake_bank)
         await tasks_workflow._process_workflow(wf.id)
         await tasks_workflow._process_workflow(wf.id)  # duplicate worker delivery while waiting
         async with factory() as session:
-            assert await session.scalar(select(func.count(Notification.id)).where(Notification.fdr_id==fdr.id))==1
-            assert await session.scalar(select(func.count(OutboxEvent.id)).where(OutboxEvent.event_type=='DELIVER_NOTIFICATION'))==1
-            assert await session.scalar(select(func.count(CorrectionRequest.id)).where(CorrectionRequest.fdr_id==fdr.id))==1
+            assert await session.scalar(select(func.count(Notification.id)).where(Notification.fdr_id==fdr.id))==0
+            assert await session.scalar(select(func.count(OutboxEvent.id)).where(OutboxEvent.event_type=='DELIVER_NOTIFICATION'))==0
+            assert await session.scalar(select(func.count(CorrectionRequest.id)).where(CorrectionRequest.fdr_id==fdr.id))==0
+            assert await session.scalar(select(func.count(ExceptionItem.id)).where(
+                ExceptionItem.workflow_instance_id==wf.id,
+                ExceptionItem.reason_code=='OFFICIAL_REVIEW_REQUIRED'))==1
+            workflow=await session.get(WorkflowInstance,wf.id)
+            assert workflow.execution_state=='waiting_human'
         await engine.dispose()
     asyncio.run(run())

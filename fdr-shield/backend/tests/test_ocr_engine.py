@@ -1,6 +1,8 @@
 import asyncio
 import base64
 import json
+from datetime import date
+from decimal import Decimal
 from io import BytesIO
 from types import SimpleNamespace
 
@@ -12,6 +14,11 @@ from starlette.requests import Request
 
 from app.integrations.ocr import get_engine
 from app.integrations.ocr.ollama_vision_engine import FIELDS, OllamaVisionEngine
+from app.integrations.ocr.ocr_space_engine import (
+    OCR_SPACE_FREE_MAX_BYTES,
+    OcrSpaceConfigurationError,
+    OcrSpaceEngine,
+)
 from app.schemas.verification import OcrResult
 from app.services import ocr_service
 
@@ -30,7 +37,9 @@ def fields(**overrides):
 
 def settings(**overrides):
     base={'ollama_base_url':'http://ollama.test','ollama_model':'gemma4:31b','ollama_api_key':'','ollama_timeout':2,
-          'ocr_format_check':True,'ocr_reference_dir':'reference_formats'}
+          'ocr_format_check':True,'ocr_reference_dir':'reference_formats',
+          'ocr_space_api_key':'test-ocr-space-key','ocr_space_engine':2,
+          'ocr_space_language':'eng','ocr_space_timeout_seconds':5}
     base.update(overrides)
     return SimpleNamespace(**base)
 
@@ -289,7 +298,7 @@ def test_http_error_returns_empty_result(monkeypatch):
     assert isinstance(result,OcrResult) and result.confidence==0 and result.fdr_number is None
 
 
-def test_extract_preview_reports_provider_failures(monkeypatch):
+def test_extract_preview_returns_manual_entry_when_provider_fails(monkeypatch):
     from app.api.v1.fdrs import extract_preview
 
     async def allow_rate_limit(*args, **kwargs):
@@ -318,14 +327,91 @@ def test_extract_preview_reports_provider_failures(monkeypatch):
     class FakeUpload:
         content_type = 'image/jpeg'
 
-        async def read(self):
+        async def read(self, size=-1):
             return b'\xff\xd8\xfftest'
 
-    with pytest.raises(HTTPException) as exc_info:
-        asyncio.run(extract_preview(request, FakeUpload(), SimpleNamespace(id=1)))
+    result = asyncio.run(extract_preview(request, FakeUpload(), SimpleNamespace(id=1)))
 
-    assert exc_info.value.status_code == 502
-    assert 'Check the backend log' in exc_info.value.detail
+    assert result['extraction_status'] == 'manual_entry_required'
+    assert result['fields']['fdr_number'] is None
+    assert result['confidence']['fdr_number'] == 0
+    assert 'scan can still be submitted' in result['message']
+
+
+def test_extract_preview_explains_ocr_provider_quota_exhaustion(monkeypatch):
+    from app.api.v1.fdrs import extract_preview
+
+    async def allow_rate_limit(*args, **kwargs):
+        return None
+
+    async def allow_upload_scan(data):
+        return {}
+
+    async def quota_exhausted(*args, **kwargs):
+        response = httpx.Response(402, request=httpx.Request('POST', 'https://ollama.test/api/chat'))
+        raise httpx.HTTPStatusError('payment required', request=response.request, response=response)
+
+    monkeypatch.setattr('app.core.config.get_settings', lambda: SimpleNamespace(
+        rate_limit_ocr_per_minute=10, trusted_proxy_ips=''))
+    monkeypatch.setattr('app.services.rate_limit_service.enforce_rate_limit', allow_rate_limit)
+    monkeypatch.setattr('app.integrations.upload_scanner.scan_upload', allow_upload_scan)
+    monkeypatch.setattr(ocr_service, 'extract_fdr_fields', quota_exhausted)
+
+    request = Request({
+        'type': 'http', 'asgi': {'version': '3.0'}, 'http_version': '1.1',
+        'method': 'POST', 'scheme': 'http', 'path': '/api/v1/fdrs/extract-preview',
+        'raw_path': b'/api/v1/fdrs/extract-preview', 'query_string': b'',
+        'headers': [], 'client': ('127.0.0.1', 1234), 'server': ('127.0.0.1', 8000),
+    })
+
+    class FakeUpload:
+        content_type = 'image/jpeg'
+
+        async def read(self, size=-1):
+            return b'\xff\xd8\xfftest'
+
+    result = asyncio.run(extract_preview(request, FakeUpload(), SimpleNamespace(id=1)))
+    assert result['extraction_status'] == 'manual_entry_required'
+    assert 'quota or billing limit' in result['message']
+    assert 'local OCR provider' in result['message']
+
+
+def test_upload_validation_rejects_unsupported_type_and_signature_mismatch():
+    from app.integrations.upload_validation import validate_upload
+
+    with pytest.raises(HTTPException) as unsupported:
+        validate_upload(b'%PDF-1.7', 'text/plain')
+    assert unsupported.value.status_code == 415
+
+    with pytest.raises(HTTPException) as mismatch:
+        validate_upload(b'\x89PNG\r\n\x1a\nnot-a-jpeg', 'image/jpeg')
+    assert mismatch.value.status_code == 415
+
+
+def test_upload_validation_enforces_size_limit():
+    from app.integrations.upload_validation import MAX_UPLOAD_BYTES, validate_upload
+
+    with pytest.raises(HTTPException) as oversized:
+        validate_upload(b'\xff\xd8\xff' + b'x' * MAX_UPLOAD_BYTES, 'image/jpeg')
+    assert oversized.value.status_code == 413
+
+
+def test_upload_reader_limits_read_to_maximum_plus_one():
+    from app.integrations.upload_validation import MAX_UPLOAD_BYTES, read_validated_upload
+
+    class OversizedUpload:
+        content_type = 'image/jpeg'
+        requested_size = None
+
+        async def read(self, size=-1):
+            self.requested_size = size
+            return b'\xff\xd8\xff' + b'x' * MAX_UPLOAD_BYTES
+
+    upload = OversizedUpload()
+    with pytest.raises(HTTPException) as oversized:
+        asyncio.run(read_validated_upload(upload))
+    assert upload.requested_size == MAX_UPLOAD_BYTES + 1
+    assert oversized.value.status_code == 413
 
 
 def test_corrupt_pdf_degrades_to_unextracted_result(monkeypatch):
@@ -358,6 +444,115 @@ def test_text_ocr_extracts_explicit_branch_label():
         'Fixed Deposit Receipt\nBank: SBI\nBranch Name: Park Street\nAccount No: SBI100001'
     ))
     assert result.branch=='Park Street'
+    assert result.fdr_number=='SBI100001'
+
+
+@pytest.mark.parametrize(('text','expected'), [
+    (
+        'STATE BANK OF INDIA\n'
+        'e-TDR/e-STDR Account No. 00000036821805542\n'
+        'Name Mr. SUBHASH KUMAR JAIN Customer Number 81142577460\n'
+        'Principal Amt INR 49000.00\n'
+        'Date: 29-Apr-2017\nDate of Issue: 29-Apr-2017\nMaturity Date: 30/04/2018',
+        {
+            'fdr_number':'00000036821805542',
+            'bank_name':'State Bank of India',
+            'holder_name':'Mr. SUBHASH KUMAR JAIN',
+            'amount':Decimal('49000.00'),
+            'issue_date':date(2017,4,29),
+            'maturity_date':date(2018,4,30),
+        },
+    ),
+    (
+        'Punjab National Bank\n'
+        'Account No 1558000101602751\nCustomer Name KARAMBIR\n'
+        'Deposit Amount: INR 8,00,000.00\n'
+        'Date of Issue 14/09/2024 Date of Maturity 14/09/2026\n'
+        'Maturity Value INR 8,000,000.00',
+        {
+            'fdr_number':'1558000101602751',
+            'bank_name':'Punjab National Bank',
+            'holder_name':'KARAMBIR',
+            'amount':Decimal('800000.00'),
+            'issue_date':date(2024,9,14),
+            'maturity_date':date(2026,9,14),
+        },
+    ),
+    (
+        'HDFC Bank\nDeposit Account 50300277148239\n'
+        'Customer Name: MS RAJWINDER KAUR\nDeposit Branch Name: Vatika Atrium\n'
+        'Deposit Amount 450,000.00\nDeposit Start Date 01 Sep 2022\n'
+        'Maturity Date 03 Sep 2023\nMaturity + Amount INR 474,701.00',
+        {
+            'fdr_number':'50300277148239',
+            'bank_name':'HDFC Bank',
+            'holder_name':'MS RAJWINDER KAUR',
+            'branch':'Vatika Atrium',
+            'amount':Decimal('450000.00'),
+            'issue_date':date(2022,9,1),
+            'maturity_date':date(2023,9,3),
+        },
+    ),
+])
+def test_text_parser_handles_labeled_bank_receipt_layouts_without_mixing_values(text, expected):
+    result=asyncio.run(ocr_service.parse_fdr_text(text))
+    for field,value in expected.items():
+        assert getattr(result,field)==value
+
+
+def test_text_parser_reads_markdown_table_rows_from_accuracy_engine_output():
+    text=(
+        'Punjab National Bank\n'
+        '| Account No | Customer Name | Deposit Amount | Date of Issue | Date of Maturity | Maturity Value |\n'
+        '| --- | --- | --- | --- | --- | --- |\n'
+        '| 1558000101602751 | KARAMBIR | INR 8,00,000.00 | 14/09/2024 | 14/09/2026 | INR 8,000,000.00 |'
+    )
+    result=asyncio.run(ocr_service.parse_fdr_text(text))
+    assert result.fdr_number=='1558000101602751'
+    assert result.holder_name=='KARAMBIR'
+    assert result.amount==Decimal('800000.00')
+    assert result.issue_date==date(2024,9,14)
+    assert result.maturity_date==date(2026,9,14)
+
+
+@pytest.mark.parametrize(('text','number','holder'), [
+    (
+        'FDR No: SBIFD 2024 001234\n'
+        'Name(s) of Depositor: Mr. A K SHARMA Customer No: 987654321',
+        'SBIFD2024001234',
+        'Mr. A K SHARMA',
+    ),
+    (
+        'Fixed Deposit Receipt Number: 000001234567\n'
+        'First Applicant: M/S ABC EDUCATION TRUST CIF No 12345678',
+        '000001234567',
+        'M/S ABC EDUCATION TRUST',
+    ),
+    (
+        'Account No: 123456789012 Customer Name: RITA DEVI Customer ID: 99887766',
+        '123456789012',
+        'RITA DEVI',
+    ),
+])
+def test_text_parser_handles_split_identifiers_and_holder_labels(text, number, holder):
+    result=asyncio.run(ocr_service.parse_fdr_text(text))
+    assert result.fdr_number==number
+    assert result.holder_name==holder
+
+
+@pytest.mark.parametrize(('text','expected'), [
+    ('Name(s) of Depositor(s): MR. ROHIT MEHRA / MRS. NEHA MEHRA',
+     'MR. ROHIT MEHRA / MRS. NEHA MEHRA'),
+    ('First Holder: MS. ANITA SHARMA\nAddress: 12 Main Road',
+     'MS. ANITA SHARMA'),
+    ('In Favour Of: ABC EDUCATION TRUST\nMaturity Date: 15/01/2026',
+     'ABC EDUCATION TRUST'),
+    ('Customer Name: RITA DEVI Customer ID: 99887766',
+     'RITA DEVI'),
+])
+def test_text_parser_extracts_holder_name_as_printed_on_fdr(text, expected):
+    result=asyncio.run(ocr_service.parse_fdr_text(text))
+    assert result.holder_name==expected
 
 
 def test_extract_fdr_fields_preserves_branch_and_counts_it_in_confidence(monkeypatch):
@@ -381,6 +576,91 @@ def test_engine_selection_uses_ocr_engine_environment(monkeypatch):
     from app.integrations.ocr.easyocr_engine import EasyOcrEngine
     assert isinstance(get_engine(),EasyOcrEngine)
     get_engine.cache_clear();settings_factory.cache_clear()
+    monkeypatch.setenv('OCR_ENGINE','ocr_space')
+    assert isinstance(get_engine(),OcrSpaceEngine)
+    get_engine.cache_clear();settings_factory.cache_clear()
+
+
+def test_ocr_space_adapter_sends_key_in_header_and_parses_actual_provider_text(monkeypatch):
+    from app.integrations.ocr import ocr_space_engine
+    observed = []
+
+    async def handler(request):
+        observed.append(request)
+        body = await request.aread()
+        assert b'name="file"; filename="fdr-page-1.jpg"' in body
+        assert b'test-ocr-space-key' not in body
+        assert request.headers['apikey'] == 'test-ocr-space-key'
+        return httpx.Response(200, json={
+            'OCRExitCode': 1,
+            'IsErroredOnProcessing': False,
+            'ParsedResults': [{'ParsedText': (
+                'Fixed Deposit Receipt\nBank: SBI\nFDR No: SBI123456\nBranch: Main Branch\n'
+                'In the name of: Sample Institute\nRs. 1,00,000\n'
+                'Issue Date: 01/01/2025\nMaturity Date: 01/01/2026'
+            )}],
+        })
+
+    monkeypatch.setattr(ocr_space_engine, 'get_settings', lambda: settings())
+    result = asyncio.run(OcrSpaceEngine(httpx.MockTransport(handler)).extract([jpeg()]))
+    assert result['fdr_number'] == 'SBI123456'
+    assert result['bank_name'] == 'SBI'
+    assert result['branch'] == 'Main Branch'
+    assert result['amount'] == 100000
+    assert result['issue_date'] == '2025-01-01'
+    assert result['maturity_date'] == '2026-01-01'
+    assert result['document_format'] == 'not_checked'
+    assert len(observed) == 1
+
+
+def test_ocr_space_adapter_fails_clearly_without_key(monkeypatch):
+    from app.integrations.ocr import ocr_space_engine
+
+    monkeypatch.setattr(ocr_space_engine, 'get_settings', lambda: settings(ocr_space_api_key=''))
+    with pytest.raises(OcrSpaceConfigurationError, match='OCR_SPACE_API_KEY'):
+        asyncio.run(OcrSpaceEngine().extract([jpeg()]))
+
+
+def test_ocr_space_adapter_does_not_invent_fields_when_provider_returns_no_text(monkeypatch):
+    from app.integrations.ocr import ocr_space_engine
+
+    async def handler(request):
+        return httpx.Response(200, json={
+            'OCRExitCode': 3,
+            'IsErroredOnProcessing': False,
+            'ParsedResults': [{'ParsedText': ''}],
+        })
+
+    monkeypatch.setattr(ocr_space_engine, 'get_settings', lambda: settings())
+    result = asyncio.run(OcrSpaceEngine(httpx.MockTransport(handler)).extract([jpeg()]))
+    assert all(result[key] is None for key in FIELDS)
+    assert result['document_format'] == 'not_checked'
+
+
+def test_ocr_space_adapter_rejects_provider_processing_error_without_returning_fake_values(monkeypatch):
+    from app.integrations.ocr import ocr_space_engine
+
+    async def handler(request):
+        return httpx.Response(200, json={
+            'OCRExitCode': 4,
+            'IsErroredOnProcessing': True,
+            'ErrorMessage': ['provider failed'],
+            'ParsedResults': [],
+        })
+
+    monkeypatch.setattr(ocr_space_engine, 'get_settings', lambda: settings())
+    with pytest.raises(ocr_space_engine.OcrSpaceProviderError):
+        asyncio.run(OcrSpaceEngine(httpx.MockTransport(handler)).extract([jpeg()]))
+
+
+def test_ocr_space_adapter_compresses_pages_to_free_tier_size_limit():
+    noisy = Image.effect_noise((3200, 2600), 100)
+    out = BytesIO()
+    noisy.save(out, format='JPEG', quality=95)
+    large_page = out.getvalue()
+    assert len(large_page) > OCR_SPACE_FREE_MAX_BYTES
+    compressed = OcrSpaceEngine._fit_free_tier_size(large_page)
+    assert len(compressed) <= OCR_SPACE_FREE_MAX_BYTES
 
 
 def test_disabled_ocr_does_not_call_a_provider_and_returns_manual_entry_fields(monkeypatch):

@@ -55,6 +55,7 @@ def test_bank_name_variants_map_to_supported_mock_adapters(name,code):
 
 def test_icici_demo_record_is_supported_by_verification_service(monkeypatch):
     class Response:
+        status_code=200
         def raise_for_status(self): pass
         def json(self): return {'found':True,'status':'ACTIVE','amount':300000,
             'maturity_date':'2026-04-05','holder_name':'MR. ARJUN VERMA / MRS. POOJA VERMA'}
@@ -76,6 +77,7 @@ def test_icici_demo_record_is_supported_by_verification_service(monkeypatch):
 
 def test_supported_bank_no_match_is_distinguished_from_unsupported(monkeypatch):
     class Response:
+        status_code=200
         def raise_for_status(self): pass
         def json(self): return {'found':False}
 
@@ -90,4 +92,5 @@ def test_supported_bank_no_match_is_distinguished_from_unsupported(monkeypatch):
     monkeypatch.setattr(bank_service.httpx,'AsyncClient',Client)
     result=asyncio.run(bank_service.verify_with_bank('SBI','SBI-123','Customer'))
     assert result.verification_status=='no_match'
-    assert 'demo bank gateway' in result.verification_message
+    assert 'configured SBI demo fixtures' in result.verification_message
+    assert 'does not indicate whether the real bank has the FDR' in result.verification_message

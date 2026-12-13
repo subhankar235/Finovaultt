@@ -16,20 +16,11 @@ from uuid import uuid4
 from app.core.enums import ExecutionState, LifecycleState
 from app.services.workflow_events import publish
 from app.services.outbox_service import enqueue as enqueue_outbox
+from app.integrations.upload_validation import read_validated_upload
 
 
 async def store_upload(session: AsyncSession, fdr_id: int, doc_type: str, file: UploadFile, user_id: int) -> Document:
-    # Validate mime (pdf/jpg/png) & size<=10MB; storage_client.put; insert Document
-    allowed={'application/pdf','image/jpeg','image/png'}
-    if file.content_type not in allowed: raise HTTPException(415,'Only PDF, JPEG, and PNG files are accepted')
-    data=await file.read()
-    if not data or len(data)>10*1024*1024: raise HTTPException(413,'File must be between 1 byte and 10 MB')
-    signatures={
-        'application/pdf': data.startswith(b'%PDF-'),
-        'image/jpeg': data.startswith(b'\xff\xd8\xff'),
-        'image/png': data.startswith(b'\x89PNG\r\n\x1a\n'),
-    }
-    if not signatures.get(file.content_type,False): raise HTTPException(415,'File contents do not match the declared file type')
+    data=await read_validated_upload(file)
     from app.integrations.upload_scanner import scan_upload
     scan_result=await scan_upload(data)
     existing = list((await session.scalars(select(Document).where(

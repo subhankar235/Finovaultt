@@ -17,17 +17,21 @@ export default function FdrUploadForm({ onSubmit, busy = false, error }) {
   const [extractError, setExtractError] = useState('');
   const [extractNotice, setExtractNotice] = useState('');
   const [formatCheck, setFormatCheck] = useState(null);
+  const [extractionStatus, setExtractionStatus] = useState('');
 
   async function extract() {
     if (!file) return setValidation('Choose your FDR scan first.');
     const form = new FormData(); form.append('file', file);
-    setExtracting(true); setExtractError(''); setExtractNotice(''); setValidation(''); setFormatCheck(null);
+    setExtracting(true); setExtractError(''); setExtractNotice(''); setValidation(''); setFormatCheck(null); setExtractionStatus('');
     try {
       const { data } = await client.post('/fdrs/extract-preview', form);
       setValues(data.fields);
       setConfidence(data.confidence);
+      setExtractionStatus(data.extraction_status || 'available');
       setFormatCheck(data.format_check || { status: 'not_checked', reason: 'Format screening was not performed by this OCR engine.' });
-      if (!Object.values(data.fields || {}).some(value => value !== null && value !== '')) {
+      if (data.extraction_status === 'manual_entry_required') {
+        setExtractNotice(data.message || 'Automatic extraction is unavailable. Enter and verify every field manually; the scan can still be submitted.');
+      } else if (!Object.values(data.fields || {}).some(value => value !== null && value !== '')) {
         setExtractNotice('OCR returned no readable fields. Check the scan is clear, or enter the details manually.');
       }
       setProvenance(Object.fromEntries(fields.map(([name]) => [name, data.fields[name] ? 'EXTRACTED' : 'DECLARED'])));
@@ -36,6 +40,7 @@ export default function FdrUploadForm({ onSubmit, busy = false, error }) {
       setExtractError(e.response?.data?.detail || 'Could not extract fields. You may enter them manually.');
       setExtractNotice('');
       setFormatCheck(null);
+      setExtractionStatus('manual_entry_required');
       setValues(Object.fromEntries(fields.map(([name]) => [name, ''])));
       setConfidence({});
       setProvenance(Object.fromEntries(fields.map(([name]) => [name, 'DECLARED'])));
@@ -64,9 +69,12 @@ export default function FdrUploadForm({ onSubmit, busy = false, error }) {
           setFile(e.target.files?.[0] || null);
           setValues(Object.fromEntries(fields.map(([name]) => [name, ''])));
           setProvenance(Object.fromEntries(fields.map(([name]) => [name, 'DECLARED'])));
-          setConfidence({}); setConfirmed({}); setExtractError(''); setExtractNotice(''); setFormatCheck(null);
+          setConfidence({}); setConfirmed({}); setExtractError(''); setExtractNotice(''); setFormatCheck(null); setExtractionStatus('');
         }}
         className="mt-1 block w-full rounded-lg border p-3" /></label>
+      <p className="mt-2 text-xs text-slate-600">
+        OCR sends scan pages to the configured OCR provider for text extraction. Do not upload sensitive documents unless your organization permits that provider.
+      </p>
       <button type="button" disabled={!file || extracting || busy} onClick={extract}
         className="mt-2 rounded-lg border border-indigo-800 px-4 py-2 text-sm font-semibold text-indigo-900 disabled:opacity-50">
         {extracting ? 'Extracting…' : 'Extract and prefill fields'}

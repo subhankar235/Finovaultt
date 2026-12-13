@@ -13,7 +13,8 @@ export default function BureauDashboard() {
   const navigate = useNavigate();
   const dashboard = useQuery({ queryKey: ['bureau-dashboard'], queryFn: () => client.get('/dashboard/bureau').then(r => r.data), staleTime: 60_000 });
   const fdrs = useQuery({ queryKey: ['fdrs', filters], queryFn: () => client.get('/fdrs', { params: filters }).then(r => r.data) });
-  const rows = useMemo(() => Array.isArray(fdrs.data) ? fdrs.data : fdrs.data?.items || [], [fdrs.data]);
+  const rows = useMemo(() => (Array.isArray(fdrs.data) ? fdrs.data : fdrs.data?.items || [])
+    .slice().sort((a,b)=>new Date(b.submitted_at||0)-new Date(a.submitted_at||0)||b.id-a.id), [fdrs.data]);
   const data = dashboard.data || {}, m = data.metrics || {};
   return <section>
     <p className="eyebrow">AICTE Bureau</p>

@@ -31,7 +31,6 @@ def portal_login(client, body, endpoint='/api/v1/auth/login'):
     return client.post(endpoint,json=body,headers={'X-CSRF-Token':csrf})
 
 
-<<<<<<< HEAD
 def test_mobile_bearer_session_mfa_refresh_and_logout_share_web_role_security():
     import pyotp
 
@@ -108,8 +107,6 @@ def test_mobile_bearer_session_mfa_refresh_and_logout_share_web_role_security():
     asyncio.run(run())
 
 
-=======
->>>>>>> a27ee110f6ba3d79cb2eb0cff239996b7f97ea26
 def test_argon2id_password_hash_and_legacy_upgrade_path():
     encoded = hash_password('a-long-unique-password-2026')
     assert encoded.startswith('$argon2id$')
@@ -255,8 +252,10 @@ def test_portal_login_cookie_session_refresh_reuse_and_csrf():
         access_cookie=next(value.lower() for value in cookies if value.lower().startswith('access_token='))
         refresh_cookie=next(value.lower() for value in cookies if value.lower().startswith('refresh_token='))
         csrf_cookie=next(value.lower() for value in cookies if value.lower().startswith('csrf_token='))
-        assert 'httponly' in access_cookie and 'path=/' in access_cookie and 'max-age=43200' in access_cookie
-        assert 'httponly' in refresh_cookie and 'path=/api/v1/auth' in refresh_cookie and 'max-age=2592000' in refresh_cookie
+        assert 'httponly' in access_cookie and 'path=/' in access_cookie
+        assert f"max-age={get_settings().access_token_minutes * 60}" in access_cookie
+        assert 'httponly' in refresh_cookie and 'path=/api/v1/auth' in refresh_cookie
+        assert f"max-age={get_settings().refresh_token_days * 86400}" in refresh_cookie
         assert 'httponly' not in csrf_cookie and 'samesite=lax' in csrf_cookie
         assert response.json()['csrf_token']
         assert client.get('/api/v1/auth/me').json()['email'] == 'college@example.test'

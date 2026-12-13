@@ -77,9 +77,13 @@ async def _process_command(command_id: int):
             command=await session.get(CommandExecution,command_id)
             if command and command.status in {'confirmed','running'}:
                 previous=command.status;command.status='failed'
-                command.result_summary=f'Execution failed safely: {type(exc).__name__}: {exc}'[:4000]
+                # Keep traceback/exception detail in protected worker logs only.
+                command.result_summary=(
+                    "We couldn't complete this command. Please retry; if it keeps failing, "
+                    f"contact support with command #{command.id}."
+                )
                 await record(session,command.user_id,'command',command.id,'COMMAND_FAILED','worker',
-                    {'status':[previous,'failed'],'error':[None,command.result_summary]},actor_type='system')
+                    {'status':[previous,'failed']},actor_type='system')
                 await session.commit()
 
 
@@ -362,15 +366,20 @@ async def _execute_node(claim: dict) -> tuple[dict, str | None]:
                 'high_discrepancy_count': len(unresolved_high),
                 'review_assessment': intelligence_assessment}
             await session.commit()
-            return output, 'correction' if unresolved_high else None
+            # OCR/registry discrepancies are evidence for an official to review,
+            # not proof that the institution must replace its scan. A new upload
+            # cannot resolve a duplicate registry reference and may repeat the
+            # same OCR result, creating an endless correction loop.
+            return output, None
 
         if claim['node'] == 'route_case':
             high_rows = list((await session.scalars(select(Discrepancy).where(
                 Discrepancy.fdr_id == fdr.id, Discrepancy.resolved.is_(False),
                 Discrepancy.severity == 'high'))).all())
-            return {'route': 'correction' if high_rows else 'human_review',
+            return {'route': 'human_review',
                 'high_discrepancy_count': len(high_rows),
-                'discrepancy_ids': [row.id for row in high_rows]}, 'correction' if high_rows else 'human_review'
+                'discrepancy_ids': [row.id for row in high_rows],
+                'routing_reason': 'Discrepancies require AICTE official scrutiny before any correction is requested.'}, 'human_review'
 
         raise InputFailure(f'No executor registered for workflow node {claim["node"]}')
 

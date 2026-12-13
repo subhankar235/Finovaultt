@@ -11,6 +11,7 @@ from app.core.deps import get_current_user, require_roles, get_client_ip
 from app.schemas.fdr import FDRCreate, FDROut, FDRStatusUpdate, RenewalRequest
 from app.services import fdr_service, document_service
 from app.core.deps import pagination, Pagination
+from app.integrations.upload_validation import read_validated_upload
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
@@ -21,27 +22,39 @@ async def extract_preview(request: Request, file: UploadFile = File(...), user=D
     from app.services.rate_limit_service import enforce_rate_limit
     from app.core.config import get_settings
     await enforce_rate_limit('ocr-preview',f'{user.id}:{get_client_ip(request)}',get_settings().rate_limit_ocr_per_minute,60)
-    if file.content_type not in {'application/pdf', 'image/jpeg', 'image/png'}:
-        raise HTTPException(415, 'Only PDF, JPEG, and PNG files are accepted')
-    data = await file.read()
-    signatures = {'application/pdf': data.startswith(b'%PDF-'),
-                  'image/jpeg': data.startswith(b'\xff\xd8\xff'),
-                  'image/png': data.startswith(b'\x89PNG\r\n\x1a\n')}
-    if not data or len(data) > 10 * 1024 * 1024:
-        raise HTTPException(413, 'File must be between 1 byte and 10 MB')
-    if not signatures[file.content_type]:
-        raise HTTPException(415, 'File contents do not match the declared file type')
+    data = await read_validated_upload(file)
     from app.integrations.upload_scanner import scan_upload
     await scan_upload(data)
     from app.services.ocr_service import extract_fdr_fields
     try:
         extracted = await extract_fdr_fields(data, file.content_type, raise_errors=True)
+        extraction_status = 'available'
+        extraction_message = 'Review every extracted value against the scan before submission.'
     except Exception as exc:
-        logger.exception('FDR OCR preview failed')
-        raise HTTPException(
-            502,
-            'OCR provider failed. Check the backend log; you can enter the fields manually.',
-        ) from exc
+        # Preview is an assistive step. A provider/configuration/PDF conversion
+        # failure must not prevent a user from entering the fields themselves.
+        logger.exception('FDR OCR preview failed; allowing manual field entry')
+        from app.schemas.verification import OcrResult
+        extracted = OcrResult(confidence=0, document_format='not_checked')
+        extraction_status = 'manual_entry_required'
+        response = getattr(exc, 'response', None)
+        from app.integrations.ocr.ocr_space_engine import OcrSpaceConfigurationError
+        if isinstance(exc, OcrSpaceConfigurationError):
+            extraction_message = (
+                'OCR.space is selected but its API key is not configured yet. Add OCR_SPACE_API_KEY '
+                'to the backend environment, restart the backend, or enter and verify the fields manually.'
+            )
+        elif getattr(response, 'status_code', None) == 402:
+            extraction_message = (
+                'The configured OCR provider rejected the request because its usage quota or billing limit '
+                'was reached. You can enter fields manually, or configure a local OCR provider; the scan '
+                'can still be submitted.'
+            )
+        else:
+            extraction_message = (
+                'Automatic extraction is unavailable. Enter and verify every field manually; '
+                'the scan can still be submitted.'
+            )
     fields = {
         'fdr_number': extracted.fdr_number,
         'bank_name': extracted.bank_name,
@@ -58,7 +71,8 @@ async def extract_preview(request: Request, file: UploadFile = File(...), user=D
     return {'fields': fields, 'confidence': confidence,
             'format_check': {'status': extracted.document_format, 'reason': extracted.format_reason},
             'low_confidence_threshold': 0.7,
-            'message': 'Missing values are not inferred; verify every field against the scan.'}
+            'extraction_status': extraction_status,
+            'message': extraction_message}
 
 
 @router.post("")
@@ -101,7 +115,9 @@ async def submit_fdr(request:Request,fdr_number:str=Form(...),bank_name:str=Form
 async def list_fdrs(status: str | None = None, badge: str | None = None, institution_id: int | None = None, page: Pagination = Depends(pagination), session=Depends(get_session), user=Depends(get_current_user)):
     # Filterable Trust Matrix data; institution role is auto-scoped to own FDRs
     scope=user.institution_id if user.role=='institution' else institution_id
-    return await fdr_service.list_fdrs(session,{'status':status,'trust_badge':badge,'institution_id':institution_id},scope,page)
+    return await fdr_service.list_fdrs_with_submission_time(
+        session, {'status':status,'trust_badge':badge,'institution_id':institution_id}, scope, page
+    )
 
 
 @router.get("/{fdr_id}")

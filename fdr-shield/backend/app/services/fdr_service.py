@@ -67,12 +67,49 @@ async def transition(session: AsyncSession, fdr_id: int, new_status: FDRStatus, 
 
 async def list_fdrs(session: AsyncSession, filters: dict, scope_institution_id: int | None, page: Pagination) -> list[FDR]:
     # Dynamic filters for Trust Matrix
-    q=select(FDR).order_by(FDR.maturity_date)
+    q=select(FDR).order_by(FDR.id.desc())
     for key in ('status','trust_badge'):
         if filters.get(key): q=q.where(getattr(FDR,key)==filters[key])
     inst=scope_institution_id or filters.get('institution_id')
     if inst: q=q.where(FDR.institution_id==inst)
     return list((await session.scalars(q.offset(page.skip).limit(page.limit))).all())
+
+
+async def list_fdrs_with_submission_time(
+    session: AsyncSession, filters: dict, scope_institution_id: int | None, page: Pagination,
+) -> list[dict]:
+    """List newest FDRs first and include their immutable creation-audit timestamp."""
+    from app.models.audit_log import AuditLog
+    from app.schemas.fdr import FDROut
+
+    rows = await list_fdrs(session, filters, scope_institution_id, page)
+    if not rows:
+        return []
+    created_logs = list((await session.scalars(
+        select(AuditLog)
+        .where(
+            AuditLog.entity == 'fdr',
+            AuditLog.entity_id.in_([row.id for row in rows]),
+            AuditLog.action == 'created',
+        )
+        .order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
+    )).all())
+    submitted_at = {}
+    for log in created_logs:
+        submitted_at.setdefault(log.entity_id, log.created_at)
+
+    result = []
+    for row in rows:
+        item = FDROut.model_validate(row).model_dump(mode='json')
+        created = submitted_at.get(row.id)
+        # Legacy/renewal records may not have a "created" audit row. Keep them
+        # listable, but do not invent a submission timestamp.
+        item['submitted_at'] = (
+            created.isoformat() + ('Z' if created.tzinfo is None else '')
+            if created is not None else None
+        )
+        result.append(item)
+    return result
 
 
 async def request_renewal(session: AsyncSession, fdr_id: int, data: RenewalRequest, user_id: int, institution_id: int | None = None) -> FDR:

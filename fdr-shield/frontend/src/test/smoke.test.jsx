@@ -83,7 +83,79 @@ describe('NidhiTrack UI smoke tests', () => {
     expect(screen.queryByText(/Execution plan · Tool:/)).not.toBeInTheDocument();
   });
 
-  it('renders grounded FDR answers and keeps structured database evidence available', async () => {
+  it('keeps prior results hidden and expands timestamp-ordered history on demand', async () => {
+    client.get.mockResolvedValue({ data: Array.from({ length: 8 }, (_, index) => ({
+      id: index + 1,
+      raw_command: `Previous request ${index + 1}`,
+      status: 'succeeded',
+      result_summary: `Result ${index + 1}`,
+      mode: 'action',
+      created_at: new Date(Date.UTC(2026, 0, index + 1)).toISOString(),
+    })).reverse() });
+    renderWithQueryClient(<MemoryRouter><CommandCenter/></MemoryRouter>);
+
+    expect(await screen.findByRole('button', { name: 'Show previous results (8)' })).toBeInTheDocument();
+    expect(screen.queryByText('Previous request 8')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show previous results (8)' }));
+    const newest = await screen.findByRole('button', { name: /Previous request 8/ });
+    const oldest = screen.getByRole('button', { name: /Previous request 1/ });
+    expect(newest).toBeInTheDocument();
+    expect(oldest).toBeInTheDocument();
+    expect(newest.compareDocumentPosition(oldest) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByText(new Date(Date.UTC(2026, 0, 8)).toLocaleString())).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Hide previous results' })).toHaveAttribute('aria-expanded', 'true');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Hide previous results' }));
+    expect(screen.queryByRole('button', { name: /Previous request 1/ })).not.toBeInTheDocument();
+  });
+
+  it('disables a Command Center write confirmation once the command is queued', async () => {
+    client.get.mockResolvedValue({ data: [] });
+    client.post.mockImplementation((url) => url === '/commands/interpret'
+      ? Promise.resolve({ data: {
+        mode: 'action', command_id: 12, status: 'planned', plan_hash: 'plan-hash',
+        requires_confirmation: true, queued: false,
+        plan: [{ step: 1, tool: 'pause_case', resolved_targets: [{ fdr_id: 7, fdr_number: 'FDR-7' }],
+          effect_summary: 'Pause FDR-7', requires_confirmation: true }],
+      } })
+      : Promise.resolve({ data: { command_id: 12, status: 'confirmed', queued: true } }));
+    renderWithQueryClient(<MemoryRouter><CommandCenter/></MemoryRouter>);
+    fireEvent.change(screen.getByLabelText('Ask a question or describe an FDR task'), {
+      target: { value: 'Pause FDR-7' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Confirm and execute' }));
+    const queued = await screen.findByRole('button', { name: 'Command queued' });
+    expect(queued).toBeDisabled();
+    expect(client.post).toHaveBeenCalledTimes(2);
+  });
+
+  it('shows each registered action and its effects in a composed Command Center plan', async () => {
+    client.get.mockResolvedValue({ data: [] });
+    client.post.mockResolvedValueOnce({ data: {
+      mode: 'action', command_id: 24, status: 'planned', plan_hash: 'multi-plan',
+      interpreter: 'llm-structured-groq', requires_confirmation: true,
+      plan: [
+        { step: 1, tool: 'find_fdrs', resolved_targets: [{ fdr_id: 5, fdr_number: 'FDR-5' }],
+          effect_summary: 'Find deposits maturing within 30 days.', requires_confirmation: false },
+        { step: 2, tool: 'prepare_reminders', resolved_targets: [{ fdr_id: 5, fdr_number: 'FDR-5' }],
+          effect_summary: 'Prepare reminder drafts; no messages are sent.', requires_confirmation: true },
+      ],
+    } });
+    renderWithQueryClient(<MemoryRouter><CommandCenter/></MemoryRouter>);
+    fireEvent.change(screen.getByLabelText('Ask a question or describe an FDR task'), {
+      target: { value: 'Find deposits maturing soon and prepare reminders' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    expect(await screen.findByText(/Step 1: Find FDRs matching the maturity criteria/)).toBeInTheDocument();
+    expect(screen.getByText(/Step 2: Prepare reminder drafts/)).toBeInTheDocument();
+    expect(screen.queryByText(/Plan source:/)).not.toBeInTheDocument();
+    expect(screen.getByText('Prepare reminder drafts; no messages are sent.')).toBeInTheDocument();
+    expect(screen.getAllByText('FDR-5', { exact: false })).toHaveLength(2);
+  });
+
+  it('renders grounded FDR answers without exposing internal provider details or raw JSON', async () => {
     client.get.mockImplementation((url) => {
       if (url === '/commands') return Promise.resolve({ data: [{
         id: 8, raw_command: 'What is recorded for FDR-1024?', status: 'succeeded',
@@ -99,11 +171,12 @@ describe('NidhiTrack UI smoke tests', () => {
       return Promise.reject(new Error(`Unexpected GET ${url}`));
     });
     renderWithQueryClient(<MemoryRouter><CommandCenter/></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Show previous results (1)' }));
     fireEvent.click(await screen.findByRole('button', { name: /What is recorded for FDR-1024/ }));
     expect(await screen.findByText('FDR-1024 has a recorded amount of 1000.')).toBeInTheDocument();
-    expect(screen.getByText('LLM answer grounded in authorized database results')).toBeInTheDocument();
-    fireEvent.click(screen.getByText('Show structured database result'));
-    expect(screen.getByText(/"fdr_number": "FDR-1024"/)).toBeInTheDocument();
+    expect(screen.queryByText(/LLM answer grounded/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Show structured database result/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/"fdr_number"/)).not.toBeInTheDocument();
   });
 
   it('accepts a supported upload and reports the selected file', () => {
@@ -447,6 +520,33 @@ describe('NidhiTrack UI smoke tests', () => {
       expect.any(FormData),
     ));
     await waitFor(() => expect(screen.queryByLabelText('Replace scan and retry extraction')).not.toBeInTheDocument());
+  });
+
+  it('does not ask an institution to re-upload after successful OCR.space extraction without format assessment', async () => {
+    client.get.mockImplementation((url) => {
+      if (url === '/fdrs/15') return Promise.resolve({ data: {
+        id: 15, fdr_number: 'FDR-15', bank_name: 'SBI', amount: 500000,
+        issue_date: '2024-01-15', maturity_date: '2026-01-15', status: 'submitted',
+        lifecycle_state: 'submitted', execution_state: 'completed',
+        declared_data: {}, is_synthetic: false,
+      } });
+      if (url === '/verification/15/report') return Promise.resolve({ data: {
+        ocr: { confidence: 0.75, document_format: 'not_checked' }, bank: {}, discrepancies: [],
+      } });
+      if (url === '/institution/ml/recommendations') return Promise.resolve({ data: { recommendations: [] } });
+      if (url === '/workflows') return Promise.resolve({ data: [] });
+      if (url === '/fdrs/15/presigned-url') return Promise.resolve({ data: { url: 'https://storage.test/fdr-15.pdf' } });
+      return Promise.reject(new Error(`Unexpected GET ${url}`));
+    });
+
+    renderWithQueryClient(
+      <MemoryRouter initialEntries={['/institution/fdrs/15']}>
+        <Routes><Route path="/institution/fdrs/:id" element={<InstitutionFdrDetail/>}/></Routes>
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByTitle('FDR scan for FDR-15')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Replace scan and retry extraction')).not.toBeInTheDocument();
   });
 
   it('logs in and routes an institution to its portal', async () => {
