@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import pytest
@@ -155,9 +156,9 @@ def test_background_workflow_executes_persisted_nodes_and_waits_for_official(mon
                 authorization_state='not_required',verification_level='declared')
             session.add(fdr); await session.flush()
             document=Document(fdr_id=fdr.id,doc_type='fdr_scan',s3_key='workflow/test.pdf',content_type='application/pdf',
-                uploaded_by=user.id,version_no=1,sha256='a'*64)
+                uploaded_by=user.id,version_no=1,sha256=hashlib.sha256(b'%PDF-test').hexdigest())
             session.add(document); await session.flush()
-            workflow=WorkflowInstance(fdr_id=fdr.id,institution_id=institution.id,workflow_version='fdr-case-v1',
+            workflow=WorkflowInstance(fdr_id=fdr.id,institution_id=institution.id,workflow_version='fdr-case-v2',
                 execution_version=1,lifecycle_state='submitted',execution_state='not_started',authorization_state='not_required')
             session.add(workflow); await session.commit()
 
@@ -169,17 +170,22 @@ def test_background_workflow_executes_persisted_nodes_and_waits_for_official(mon
         monkeypatch.setattr(storage_client, 'get', lambda key: b'%PDF-test')
         monkeypatch.setattr(ocr_service, 'extract_fdr_fields', fake_ocr)
         monkeypatch.setattr(bank_verification_service, 'verify_with_bank', fake_bank)
-        await tasks_workflow._process_workflow(workflow.id)
+        # Each durable wake is bounded to three node claims, so three task
+        # invocations drive all eight verification operations plus routing.
+        for _ in range(3):
+            await tasks_workflow._process_workflow(workflow.id)
         async with factory() as session:
             wf=await session.get(WorkflowInstance,workflow.id)
             assert wf.execution_state == ExecutionState.WAITING_HUMAN.value
             assert wf.lifecycle_state == LifecycleState.READY_FOR_SCRUTINY.value
             nodes=list((await session.scalars(select(WorkflowNodeExecution).where(
                 WorkflowNodeExecution.workflow_instance_id==workflow.id).order_by(WorkflowNodeExecution.id))).all())
-            assert [node.node_key for node in nodes] == ['extract_document','validate_fields','route_case']
+            assert [node.node_key for node in nodes] == [
+                'get_fdr_context','retrieve_document','extract_document','validate_fields',
+                'detect_discrepancies','verify_bank','evaluate_policy','persist_result','route_case']
             assert all(node.status=='succeeded' for node in nodes)
             assert await session.scalar(select(func.count(WorkflowCheckpoint.id)).where(
-                WorkflowCheckpoint.workflow_instance_id==workflow.id)) == 3
+                WorkflowCheckpoint.workflow_instance_id==workflow.id)) == 9
             assert await session.scalar(select(func.count(CorrectionRequest.id)).where(
                 CorrectionRequest.workflow_instance_id==workflow.id)) == 0
             official_review=await session.scalar(select(ExceptionItem).where(

@@ -76,6 +76,46 @@ def test_command_interpreter_allowlists_intents_scopes_case_refs_and_confirms_wr
     asyncio.run(run())
 
 
+def test_recheck_preview_accepts_bounded_batches_larger_than_legacy_limit():
+    async def run():
+        from app.services.command_tools import RecheckDocumentArgs, preview_recheck_document
+
+        engine=create_async_engine('sqlite+aiosqlite:///:memory:',poolclass=StaticPool,
+            connect_args={'check_same_thread':False})
+        factory=async_sessionmaker(engine,expire_on_commit=False)
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        async with factory() as session:
+            institution=Institution(aicte_id='AICTE-BULK-100',name='Bulk College',state='Delhi',
+                head_name='Principal',contact_email='bulk@example.test',
+                contact_phone='9000000091',status='active')
+            official=User(email='bulk-official@example.test',full_name='Official',password_hash='x',
+                role=Role.AICTE_OFFICIAL.value,status='active',is_active=True)
+            session.add_all([institution,official]);await session.flush()
+            rows=[]
+            for index in range(25):
+                row=FDR(institution_id=institution.id,fdr_number=f'BULK-{index:04d}',
+                    bank_name='SBI',branch='Main',amount=1000+index,
+                    issue_date=date.today(),maturity_date=date.today()+timedelta(days=365),
+                    status='submitted',trust_badge='self_declared',declared_data={})
+                session.add(row)
+                await session.flush()
+                rows.append(row)
+            await session.commit()
+            preview=await preview_recheck_document(
+                session,official,RecheckDocumentArgs(fdr_ids=[row.id for row in rows]),
+            )
+            assert len(preview['targets']) == 25
+            assert len(preview['snapshot']) == 25
+            assert len({item['fdr_id'] for item in preview['targets']}) == 25
+            with pytest.raises(InvalidStateTransition,match='1 to 100'):
+                await preview_recheck_document(
+                    session,official,RecheckDocumentArgs(fdr_ids=[*range(1, 102)]),
+                )
+        await engine.dispose()
+    asyncio.run(run())
+
+
 def test_non_actionable_current_turn_does_not_replay_historical_command(monkeypatch):
     from app.services import command_service, llm_service
 
@@ -1771,7 +1811,8 @@ def test_recheck_command_executes_end_to_end_and_transient_reads_retry(monkeypat
             session.add(fdr)
             await session.commit()
 
-            # Even without an initial WorkflowInstance row, interpret + confirm + execute succeeds 100%.
+            # Recheck starts a durable FDR workflow; it must leave the original command
+            # running rather than claiming the verification itself is already complete.
             cmd, plan = await command_service.interpret(
                 session, official, 'Verify and review the 1 most recent FDR',
                 'e2e-recheck-recent-1', 'e2e-conv-1',
@@ -1780,10 +1821,48 @@ def test_recheck_command_executes_end_to_end_and_transient_reads_retry(monkeypat
             assert [step['tool'] for step in plan['steps']] == ['recheck_document', 'list_recent_fdrs']
             await command_service.confirm(session, official, cmd.id, cmd.plan_hash)
             await command_service.execute(session, cmd.id)
-            assert cmd.status == 'succeeded'
-            assert [step['status'] for step in cmd.steps] == ['succeeded', 'succeeded']
+            assert cmd.status == 'running'
+            assert cmd.execution_stage == 'waiting_workflows'
+            assert [step['status'] for step in cmd.steps] == ['waiting', 'succeeded']
             assert cmd.steps[0]['result']['rechecked_count'] == 1
             assert cmd.steps[1]['result']['data']['count'] == 1
+            from app.models.workflow import CommandWorkflowReference
+            linked = list((await session.scalars(select(CommandWorkflowReference).where(
+                CommandWorkflowReference.command_id == cmd.id,
+            ))).all())
+            assert len(linked) == 1
+            assert linked[0].workflow_instance_id == cmd.steps[0]['result']['cases'][0]['new_workflow_id']
+
+            # Simulate the workflow worker's durable terminal callback, then exercise
+            # the same command record's asynchronous collection/finalization path.
+            from app.models.workflow import VerificationRun, WorkflowInstance
+            from app.services.command_workflow_service import mark_workflow_reference_finished
+            workflow = await session.get(WorkflowInstance, linked[0].workflow_instance_id)
+            workflow.execution_state = 'waiting_human'
+            session.add(VerificationRun(
+                fdr_id=workflow.fdr_id,
+                extraction_engine='test-engine',
+                source='demo',
+                verification_level='mock_verified',
+                idempotency_key=f'workflow:{workflow.id}:node:validate_fields:attempt:1',
+                declared_snapshot={},
+                extracted_fields={'fdr_number': '2024FD99999999'},
+                bank_result={'found': True, 'status': 'active'},
+                discrepancies=[],
+                created_by=official.id,
+            ))
+            await session.flush()
+            await mark_workflow_reference_finished(session, workflow.id)
+            await session.commit()
+            await command_service.execute(session, cmd.id)
+            assert cmd.status == 'succeeded'
+            assert cmd.execution_stage == 'succeeded'
+            assert 'Automated workflow processing finished' in cmd.result_summary
+            assert 'not verification by a real bank' in cmd.result_summary
+            assert cmd.steps[0]['workflow_results'][0]['verification']['bank_result']['found'] is True
+            assert len(list((await session.scalars(select(CommandWorkflowReference).where(
+                CommandWorkflowReference.command_id == cmd.id,
+            ))).all())) == 1
 
             # Verify transient read timeout auto-retries and succeeds.
             original_count = command_service.TOOLS['count_fdrs'].execute

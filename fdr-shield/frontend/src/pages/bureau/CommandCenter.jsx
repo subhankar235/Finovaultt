@@ -161,6 +161,7 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
         queued: Boolean(data.queued),
         steps: data.steps || [],
         result_summary: data.result_summary,
+        workflow_references: data.workflow_references || [],
         scheduled_at: data.scheduled_at,
         execution: data.execution,
       } : null);
@@ -469,7 +470,9 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
                   : progress.execution?.stage === 'dispatch_recovery' ? 'Delivery was retried because no worker claimed this command.'
                   : progress.status === 'confirmed' ? 'Waiting for an available command worker.'
                   : progress.execution?.stage === 'executing_tool' ? 'A registered operation is running.'
-                  : progress.status === 'running' ? (progress.current_step
+                   : progress.execution?.stage === 'waiting_workflows'
+                     ? 'Waiting for the linked FDR workflows to finish; this command is not complete yet.'
+                   : progress.status === 'running' ? (progress.current_step
                   ? `Reviewing the requested FDR information. ${progress.current_step}.`
                   : 'Reviewing the requested FDR information.')
                   : progress.status === 'succeeded' ? 'The planned operations have completed.'
@@ -498,6 +501,15 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
               {progress.execution.dispatch_recovery_attempts
                 ? ` · delivery recovery ${progress.execution.dispatch_recovery_attempts}` : ''}
             </p>
+          )}
+          {progress.workflow_references?.length > 0 && (
+            <ul className="mt-2 space-y-1 text-xs text-slate-600">
+              {progress.workflow_references.map((reference) => (
+                <li key={`${reference.workflow_id}-${reference.task_id}`}>
+                  FDR workflow #{reference.workflow_id} · {reference.status}
+                </li>
+              ))}
+            </ul>
           )}
 
           {(() => {
@@ -538,13 +550,15 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
             const counts = {
               completed: done,
               running: allPhases.filter((step) => step.status === 'running').length,
+              waiting: allPhases.filter((step) => step.status === 'waiting').length,
               pending: allPhases.filter((step) => step.status === 'pending').length,
               failed: allPhases.filter((step) => step.status === 'failed').length,
               blocked: allPhases.filter((step) => step.status === 'blocked').length,
             };
             const percentage = progress.status === 'succeeded' ? 100
               : Math.min(99, total ? Math.round(done / total * 100) : 0);
-            const isRunning = progress.status === 'running';
+            const isRunning = progress.status === 'running' &&
+              progress.execution?.stage !== 'waiting_workflows';
             const isQueued = progress.status === 'confirmed';
             const hasMeasuredProgress = progress.status === 'succeeded' || done > 0;
             const claimedAt = progress.execution?.claimed_at
@@ -559,9 +573,11 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
                 <div className="mt-5" aria-label="Execution progress">
                   <div className="mb-1 flex justify-between text-sm">
                     <span className="font-medium">
-                      {progress.status === 'scheduled' ? 'Scheduled · waiting for its run time'
-                        : isQueued ? 'Queued · waiting for a worker'
-                          : isRunning && !hasMeasuredProgress
+                       {progress.status === 'scheduled' ? 'Scheduled · waiting for its run time'
+                         : isQueued ? 'Queued · waiting for a worker'
+                           : progress.execution?.stage === 'waiting_workflows'
+                             ? 'Waiting for background workflows · command is still in progress'
+                           : isRunning && !hasMeasuredProgress
                             ? `Working${progress.current_step ? ` · ${progress.current_step}` : '…'}`
                            : `${percentage}% completed · ${completedTasks} of ${visibleTasks.length} tasks · ${done} of ${total} steps`}
                     </span>
@@ -623,10 +639,12 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
                         <span className={`shrink-0 font-semibold ${
                         task.status === 'succeeded' ? 'text-green-700'
                             : ['failed', 'blocked'].includes(task.status) ? 'text-red-700'
-                              : task.status === 'running' ? 'text-indigo-700' : 'text-slate-500'
+                               : task.status === 'running' ? 'text-indigo-700'
+                                 : task.status === 'waiting' ? 'text-amber-700' : 'text-slate-500'
                         }`}>{task.status === 'succeeded' ? 'Completed' : task.status === 'running' ? 'In progress'
                           : task.status === 'failed' ? 'Failed' : task.status === 'blocked' ? 'Blocked'
-                            : task.status === 'cancelled' ? 'Cancelled' : 'Pending'}</span>
+                            : task.status === 'cancelled' ? 'Cancelled'
+                              : task.status === 'waiting' ? 'Waiting for workflow' : 'Pending'}</span>
                       </div>
                       {task.error && (
                         <p className="mt-2 rounded bg-red-50 p-2 text-xs text-red-800">
@@ -641,12 +659,14 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
                               <span className={`shrink-0 font-medium ${
                                 substep.status === 'succeeded' ? 'text-green-700'
                                   : ['failed', 'blocked'].includes(substep.status) ? 'text-red-700'
-                                    : substep.status === 'running' ? 'text-indigo-700' : 'text-slate-500'
+                                     : substep.status === 'running' ? 'text-indigo-700'
+                                       : substep.status === 'waiting' ? 'text-amber-700' : 'text-slate-500'
                               }`}>{substep.status === 'succeeded' ? 'Completed'
                                 : substep.status === 'running' ? 'In progress'
                                   : substep.status === 'failed' ? 'Failed'
                                     : substep.status === 'blocked' ? 'Blocked'
-                                      : substep.status === 'cancelled' ? 'Cancelled' : 'Pending'}</span>
+                                       : substep.status === 'cancelled' ? 'Cancelled'
+                                         : substep.status === 'waiting' ? 'Waiting for workflow' : 'Pending'}</span>
                             </li>
                           ))}
                         </ol>
@@ -655,7 +675,7 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
                   ))}
                 </ol>
                 <p className="mt-2 text-xs text-slate-600" aria-live="polite">
-                  Tasks: completed {completedTasks}/{visibleTasks.length}. Steps: completed {counts.completed}/{total} · Running {counts.running} · Pending {counts.pending} · Failed {counts.failed} · Blocked {counts.blocked}
+                  Tasks: completed {completedTasks}/{visibleTasks.length}. Steps: completed {counts.completed}/{total} · Running {counts.running} · Waiting {counts.waiting} · Pending {counts.pending} · Failed {counts.failed} · Blocked {counts.blocked}
                 </p>
               </>
             );

@@ -407,6 +407,9 @@ def _registered_tool_catalog(actor_role: str | None) -> list[dict]:
             'prerequisites': list(tool.prerequisites),
             'dependencies': list(tool.prerequisites),
             'side_effect_class': tool.side_effect_class,
+            'execution_type': tool.execution_type,
+            'result_retrieval_method': tool.result_retrieval_method,
+            'verification_method': tool.verification_method,
             'approval_policy': tool.approval_policy,
             'confirmation': {
                 'policy': tool.approval_policy,
@@ -421,6 +424,9 @@ def _registered_tool_catalog(actor_role: str | None) -> list[dict]:
                 'max_batch_size': tool.max_batch_size,
                 'bulk': tool.is_bulk,
                 'timeout_seconds': tool.timeout_seconds,
+                'execution_type': tool.execution_type,
+                'result_retrieval_method': tool.result_retrieval_method,
+                'verification_method': tool.verification_method,
                 'retry_policy': tool.retry_policy,
                 'idempotent': tool.idempotent,
             },
@@ -973,8 +979,11 @@ async def execute(session: AsyncSession, command_id: int) -> None:
             return
 
     previous_status=command.status
+    previous_stage = command.execution_stage
     command.status = 'running'
-    command.execution_stage = 'running'
+    command.execution_stage = (
+        'waiting_workflows' if previous_stage == 'waiting_workflows' else 'running'
+    )
     command.claimed_at = command.claimed_at or now
     command.last_heartbeat_at = now
     command.worker_lease_until = now + timedelta(minutes=10)
@@ -1001,6 +1010,15 @@ async def execute(session: AsyncSession, command_id: int) -> None:
     if not actor or not actor.is_active or actor.status != 'active':
         await fail_before_execution('Command actor is no longer active.','COMMAND_ACTOR_INACTIVE')
         return
+
+    if command.execution_stage == 'waiting_workflows':
+        from app.services.command_workflow_service import finalize_waiting_command
+        resumed = await finalize_waiting_command(session, command)
+        if not resumed:
+            command.worker_lease_until = None
+            await session.commit()
+            return
+        await session.commit()
 
     plan = command.interpreted_plan or {}
     planned_actions = plan.get('actions') or [{
@@ -1405,6 +1423,48 @@ async def execute(session: AsyncSession, command_id: int) -> None:
                     step_result = {'answer': answer, 'answer_source': answer_source, 'data': result}
                 else:
                     step_result = result
+                if tool.execution_type == 'asynchronous':
+                    from app.services.command_workflow_service import attach_workflow_references
+                    references = await attach_workflow_references(
+                        session, command, task_id, tool.name, result,
+                    )
+                    waiting = {
+                        'step': step_no,
+                        'task_id': task_id,
+                        'depends_on_tasks': action.get('depends_on_tasks', []),
+                        'tool': tool.name,
+                        'status': 'waiting',
+                        'result': step_result,
+                        'stage': 'waiting_workflows',
+                        'workflow_references': [
+                            {
+                                'workflow_id': reference.workflow_instance_id,
+                                'status': reference.current_status,
+                            }
+                            for reference in references
+                        ],
+                        'started_at': execution_steps[index].get('started_at'),
+                        'retry_count': int(action_plan.get('_retry_count', 0)),
+                        'execution_steps': execution_steps[index]['execution_steps'],
+                    }
+                    _set_phase(index, 3, 'waiting')
+                    waiting['execution_steps'] = execution_steps[index]['execution_steps']
+                    execution_steps[index] = waiting
+                    command.steps = [dict(step) for step in execution_steps]
+                    command.execution_stage = 'waiting_workflows'
+                    await record(
+                        session, actor.id, 'command', command.id,
+                        'COMMAND_WAITING_FOR_WORKFLOWS', '',
+                        {'step': [step_no - 1, step_no],
+                         'workflow_ids': [[], [ref.workflow_instance_id for ref in references]]},
+                        actor_type='system',
+                    )
+                    await sync_command_tasks(
+                        session, command.id, planned_actions, execution_steps, actor.id,
+                    )
+                    await session.commit()
+                    await _broadcast_progress('Waiting for the linked FDR workflows to finish')
+                    return ('ok', index, None)
                 succeeded = {
                     'step': step_no, 'task_id': task_id,
                     'depends_on_tasks': action.get('depends_on_tasks', []),
@@ -1755,6 +1815,43 @@ async def execute(session: AsyncSession, command_id: int) -> None:
         actor = await session.get(User, command.user_id) or actor
 
         result_text = []
+        if any(step.get('status') == 'waiting' for step in execution_steps):
+            waiting_count = sum(step.get('status') == 'waiting' for step in execution_steps)
+            previous_stage = command.execution_stage
+            command.status = 'running'
+            command.execution_stage = 'waiting_workflows'
+            command.worker_lease_until = None
+            command.steps = [dict(step) for step in execution_steps]
+            command.result_summary = (
+                f'{waiting_count} asynchronous operation(s) have started. '
+                'The command is waiting for their durable workflow results; it is not yet complete.'
+            )
+            command.updated_at = datetime.now(timezone.utc)
+            await record(
+                session, actor.id, 'command', command.id,
+                'COMMAND_WAITING_FOR_WORKFLOWS', '',
+                {'status': ['running', 'running'],
+                 'execution_stage': [previous_stage, 'waiting_workflows'],
+                 'result_summary': [None, command.result_summary]},
+                actor_type='system',
+            )
+            await sync_command_tasks(
+                session, command.id, planned_actions, execution_steps, actor.id,
+            )
+            from app.services.command_workflow_service import enqueue_resume_if_ready
+            await enqueue_resume_if_ready(session, command.id)
+            await session.commit()
+            percentage, counts = _execution_progress(execution_steps)
+            await bus.broadcast(f"command:{command.id}", "command.progress", {
+                'status': command.status,
+                'steps': command.steps,
+                'result_summary': command.result_summary,
+                'progress_percentage': percentage,
+                'task_counts': counts,
+                'updated_at': command.updated_at.isoformat(),
+            })
+            return
+
         for index, step in enumerate(execution_steps, 1):
             step_label = f"Step {index} ({step.get('tool', 'operation')})"
             if step.get('status') == 'succeeded':

@@ -18,7 +18,7 @@ from app.models.institution import Institution
 from app.models.notification import Notification
 from app.models.user import User
 from app.models.workflow import (CorrectionRequest, ExceptionItem,
-    VerificationRun, WorkflowCheckpoint, WorkflowEvent,
+    OutboxEvent, VerificationRun, WorkflowCheckpoint, WorkflowEvent,
     WorkflowInstance, WorkflowNodeExecution)
 from app.services import bank_verification_service, fraud_service, ocr_service, trust_score_service
 from app.services.validation_service import make_extraction_result, validate_fdr
@@ -26,7 +26,10 @@ from app.services.audit_service import record
 from app.services.outbox_service import dispatch_batch as dispatch_outbox_batch
 from app.services.outbox_service import enqueue as enqueue_outbox
 from app.services.workflow_events import publish
-from app.workflows.definition import NODES, START_NODE, WORKFLOW_VERSION, next_node
+from app.workflows.definition import (
+    LEGACY_START_NODE, LEGACY_WORKFLOW_VERSION, NODES, START_NODE,
+    WORKFLOW_VERSION, next_node,
+)
 from app.workflows.transitions import transition as workflow_transition
 from app.integrations import storage_client
 
@@ -66,8 +69,9 @@ def recover_expired_leases() -> int:
 
 
 async def _recover_expired_leases() -> int:
-    """Requeue only executions whose worker lease expired; dedupe is DB-enforced."""
+    """Requeue lost workflow deliveries and executions whose worker lease expired."""
     now = _utcnow()
+    stale_delivery_before = now - timedelta(seconds=60)
     async with SessionLocal() as session:
         rows = list((await session.scalars(select(WorkflowInstance).where(
             WorkflowInstance.execution_state.in_([ExecutionState.RUNNING.value, ExecutionState.RETRYING.value]),
@@ -92,6 +96,46 @@ async def _recover_expired_leases() -> int:
             await record(session, None, 'workflow', instance.id, 'WORKER_LEASE_EXPIRED', 'scheduler',
                 {'execution_state': [ExecutionState.RUNNING.value, ExecutionState.RETRYING.value]},
                 actor_type='system', institution_id=instance.institution_id)
+        # The outbox can confirm that Redis accepted a task, but not that a worker
+        # actually began it. Re-arm old wake events for untouched workflows so a
+        # missing/stopped consumer cannot leave commands waiting forever.
+        stale_wake_aggregates = list((await session.scalars(select(OutboxEvent.aggregate_id).where(
+            OutboxEvent.event_type == 'WORKFLOW_WAKE',
+            OutboxEvent.status == 'sent',
+            OutboxEvent.sent_at <= stale_delivery_before,
+        ))).all())
+        stale_workflow_ids = {
+            int(value) for value in stale_wake_aggregates if str(value).isdigit()
+        }
+        not_started = list((await session.scalars(select(WorkflowInstance).where(
+            WorkflowInstance.execution_state == ExecutionState.NOT_STARTED.value,
+            WorkflowInstance.id.in_(stale_workflow_ids or {-1}),
+        ).with_for_update(skip_locked=True).limit(100))).all())
+        requeued = 0
+        for instance in not_started:
+            has_node_execution = await session.scalar(select(WorkflowNodeExecution.id).where(
+                WorkflowNodeExecution.workflow_instance_id == instance.id,
+            ).limit(1))
+            if has_node_execution:
+                continue
+            wake = await session.scalar(select(OutboxEvent).where(
+                OutboxEvent.aggregate_id == str(instance.id),
+                OutboxEvent.event_type == 'WORKFLOW_WAKE',
+                OutboxEvent.status == 'sent',
+                OutboxEvent.sent_at <= stale_delivery_before,
+            ).order_by(OutboxEvent.id.desc()).with_for_update().limit(1))
+            if not wake:
+                continue
+            wake.status = 'pending'
+            wake.next_attempt_at = now
+            wake.sent_at = None
+            wake.last_error = 'Requeued: workflow remained not_started after broker publish.'
+            await record(
+                session, None, 'outbox_event', wake.id, 'WORKFLOW_WAKE_REQUEUED',
+                'scheduler', {'status': ['sent', 'pending']},
+                actor_type='system', institution_id=instance.institution_id,
+            )
+            requeued += 1
         timers = list((await session.scalars(select(WorkflowInstance).where(
             WorkflowInstance.execution_state == ExecutionState.WAITING_EVENT.value,
             WorkflowInstance.next_wake_at.is_not(None), WorkflowInstance.next_wake_at <= now)
@@ -133,7 +177,7 @@ async def _recover_expired_leases() -> int:
                 {'execution_state': [ExecutionState.WAITING_EVENT.value, execution]},
                 actor_type='system', institution_id=instance.institution_id)
         await session.commit()
-        return len(rows) + len(timers)
+        return len(rows) + requeued + len(timers)
 
 
 async def _claim_next_node(workflow_id: int):
@@ -162,7 +206,10 @@ async def _claim_next_node(workflow_id: int):
             lifecycle, execution = workflow_transition(instance, 'START')
             if lifecycle: instance.lifecycle_state = lifecycle
             instance.execution_state = execution
-            instance.current_node = START_NODE
+            instance.current_node = (
+                LEGACY_START_NODE if instance.workflow_version == LEGACY_WORKFLOW_VERSION
+                else START_NODE
+            )
         elif instance.execution_state == ExecutionState.RETRYING.value:
             _, instance.execution_state = workflow_transition(instance, 'RETRY')
         if instance.execution_state == ExecutionState.RUNNING.value:
@@ -211,6 +258,8 @@ async def _claim_next_node(workflow_id: int):
             institution_id=instance.institution_id)
         await publish(session,instance.id,'node.started',{'node_execution_id':run.id,
             'node_key':node,'attempt':attempt},f'workflow-node:{run.id}:started')
+        from app.services.command_workflow_service import update_workflow_reference_progress
+        await update_workflow_reference_progress(session, instance.id)
         await session.commit()
         return {'run_id': run.id, 'workflow_id': instance.id, 'fdr_id': instance.fdr_id,
             'institution_id': instance.institution_id, 'node': node, 'attempt': attempt,
@@ -223,18 +272,66 @@ async def _execute_node(claim: dict) -> tuple[dict, str | None]:
     async with SessionLocal() as session:
         fdr = await session.get(FDR, claim['fdr_id'])
         if not fdr: raise InputFailure('FDR record no longer exists')
+        from app.services import fdr_verification_engine as engine
+
+        async def prior_output(node_key: str) -> dict:
+            result = await session.scalar(select(WorkflowNodeExecution).where(
+                WorkflowNodeExecution.workflow_instance_id == claim['workflow_id'],
+                WorkflowNodeExecution.node_key == node_key,
+                WorkflowNodeExecution.status == 'succeeded',
+            ).order_by(WorkflowNodeExecution.attempt.desc()).limit(1))
+            if not result or not isinstance(result.output_ref, dict):
+                raise InputFailure(f'Required workflow evidence from {node_key} is unavailable.')
+            return result.output_ref
+
+        if claim['node'] == 'get_fdr_context':
+            context = await engine.get_fdr_context(
+                session, fdr.id, claim.get('replay_document_id'),
+            )
+            document = context['latest_document']
+            if not document:
+                raise InputFailure('No FDR scan is available for verification.')
+            return {
+                'fdr_id': fdr.id, 'institution_id': fdr.institution_id,
+                'document_id': document.id, 'document_version': document.version_no,
+                'verification_history_count': len(context['verification_history']),
+                'unresolved_discrepancy_count': len(context['discrepancies']),
+            }, None
+
+        if claim['node'] == 'retrieve_document':
+            context = await prior_output('get_fdr_context')
+            document = await session.get(Document, context['document_id'])
+            if not document:
+                raise InputFailure('The selected FDR document version no longer exists.')
+            try:
+                evidence = await engine.retrieve_fdr_document(document)
+            except ConnectionError as exc:
+                raise TransientFailure(f'Document storage temporarily unavailable: {exc}') from exc
+            except ValueError as exc:
+                raise InputFailure(str(exc)) from exc
+            return {key: evidence[key] for key in (
+                'document_id', 'version', 'storage_reference', 'sha256', 'integrity_status',
+            )}, None
+
         if claim['node'] == 'extract_document':
-            doc = await session.get(Document, claim.get('replay_document_id')) if claim.get('replay_document_id') else None
-            if doc is None:
-                doc = await session.scalar(select(Document).where(Document.fdr_id == fdr.id,
-                    Document.doc_type == 'fdr_scan').order_by(Document.version_no.desc(), Document.id.desc()))
+            context = await engine.get_fdr_context(
+                session, fdr.id, claim.get('replay_document_id'),
+            )
+            doc = context['latest_document']
             if not doc: raise InputFailure('No FDR scan is available for extraction')
             try:
-                data = await asyncio.to_thread(storage_client.get, doc.s3_key)
-            except (TimeoutError, ConnectionError, OSError) as exc:
+                document = await engine.retrieve_fdr_document(doc)
+            except ConnectionError as exc:
                 raise TransientFailure(f'Document storage temporarily unavailable: {exc}') from exc
+            except ValueError as exc:
+                raise InputFailure(str(exc)) from exc
+            data = document['data']
+            document_sha256 = document['sha256']
             try:
-                extracted = await ocr_service.extract_fdr_fields(data, doc.content_type, raise_errors=True)
+                extraction_data = await engine.extract_fdr_document_data(
+                    fdr, doc, data,
+                )
+                extracted = extraction_data['extracted']
             except (httpx.TimeoutException, httpx.ConnectError) as exc:
                 raise TransientFailure(f'OCR service temporarily unavailable: {exc}') from exc
             except httpx.HTTPStatusError as exc:
@@ -243,13 +340,9 @@ async def _execute_node(claim: dict) -> tuple[dict, str | None]:
                 raise
             except (ValueError, OSError, ImportError) as exc:
                 raise InputFailure(f'Document could not be extracted: {exc}') from exc
-            source_spans=await ocr_service.extract_source_spans(data,doc.content_type,
-                extracted.model_dump(mode='json',exclude={'confidence'}))
             fdr.ocr_data = extracted.model_dump(mode='json')
+            extraction_result = extraction_data['extraction']
             settings=__import__('app.core.config', fromlist=['get_settings']).get_settings()
-            extraction_result=make_extraction_result(fdr,doc,extracted,
-                settings.ollama_model if settings.ocr_engine=='ollama_vision' else settings.ocr_engine,
-                source_spans=source_spans)
             session.add(VerificationRun(fdr_id=fdr.id,document_id=doc.id,
                 extraction_engine=settings.ocr_engine,
                 engine_version=settings.ollama_model if settings.ocr_engine=='ollama_vision' else settings.ocr_engine,
@@ -258,7 +351,7 @@ async def _execute_node(claim: dict) -> tuple[dict, str | None]:
                 declared_snapshot=fdr.declared_data or {},
                 extracted_fields=extraction_result.model_dump(mode='json'),bank_result=None,
                 discrepancies=[],confidence=float(extracted.confidence)))
-            output = {'document_id': doc.id, 'document_sha256': doc.sha256,
+            output = {'document_id': doc.id, 'document_sha256': document_sha256,
                       'confidence': float(extracted.confidence),
                       'extraction_result': extraction_result.model_dump(mode='json')}
             await record(session, None, 'fdr', fdr.id, 'DOCUMENT_EXTRACTED', 'workflow-worker',
@@ -273,10 +366,10 @@ async def _execute_node(claim: dict) -> tuple[dict, str | None]:
 
         if claim['node'] == 'validate_fields':
             from app.schemas.verification import OcrResult
-            doc = await session.get(Document, claim.get('replay_document_id')) if claim.get('replay_document_id') else None
-            if doc is None:
-                doc = await session.scalar(select(Document).where(Document.fdr_id == fdr.id,
-                    Document.doc_type == 'fdr_scan').order_by(Document.version_no.desc(), Document.id.desc()))
+            context = await engine.get_fdr_context(
+                session, fdr.id, claim.get('replay_document_id'),
+            )
+            doc = context['latest_document']
             if not doc: raise InputFailure('No FDR document version is available to validate')
             if claim.get('replay_of_id'):
                 extraction_run = await session.scalar(select(VerificationRun).where(
@@ -295,55 +388,141 @@ async def _execute_node(claim: dict) -> tuple[dict, str | None]:
             settings=__import__('app.core.config', fromlist=['get_settings']).get_settings()
             extraction_result=make_extraction_result(fdr,doc,extracted,
                 settings.ollama_model if settings.ocr_engine=='ollama_vision' else settings.ocr_engine)
-            # Authenticity rejection (and unreadable pages) stays in the submitted/yellow queue.
             if extracted.confidence <= 0:
-                fdr.trust_badge = TrustBadge.SELF_DECLARED.value
+                if claim.get('workflow_version') == LEGACY_WORKFLOW_VERSION:
+                    previous_badge = fdr.trust_badge
+                    fdr.trust_badge = TrustBadge.SELF_DECLARED.value
+                    if previous_badge != fdr.trust_badge:
+                        await record(session, None, 'fdr', fdr.id, 'VERIFICATION_UNREADABLE',
+                            'workflow-worker', {'trust_badge': [previous_badge, fdr.trust_badge]},
+                            actor_type='system', institution_id=fdr.institution_id)
+                    await session.commit()
+                return {'confidence': 0, 'extraction_result': extraction_result.model_dump(mode='json')}, 'correction'
+            if claim.get('workflow_version') == LEGACY_WORKFLOW_VERSION:
+                validation = await engine.validate_fdr_data(session, fdr, extraction_result)
+                bank = await engine.verify_fdr_with_bank(fdr)
+                discrepancies = await engine.detect_fdr_discrepancies(fdr, extracted, bank)
+                decision = engine.evaluate_fdr_verification(
+                    validation, [*discrepancies, *validation.discrepancies], bank,
+                )
+                await engine.save_fdr_verification_result(
+                    session, fdr=fdr, document=doc, extracted=extracted, bank=bank,
+                    discrepancies=discrepancies, validation=validation,
+                    workflow_id=claim['workflow_id'], attempt=claim['attempt'],
+                )
+                from app.core.intelligence_config import get_intelligence_settings
+                from app.services.intelligence_service import assess_fdr, build_features
+                advisory = {'assessment': 'unavailable', 'summary': 'Standard scrutiny applies.'}
+                if get_intelligence_settings().enabled:
+                    evidence = [item.model_dump(mode='json') for item in discrepancies]
+                    evidence.extend(item.model_dump(mode='json') for item in validation.discrepancies)
+                    features = build_features(
+                        amount=fdr.amount, issue_date=fdr.issue_date,
+                        maturity_date=fdr.maturity_date, declared=fdr.declared_data or {},
+                        extracted=extracted.model_dump(mode='json'), discrepancies=evidence,
+                    )
+                    assessment = await assess_fdr(features)
+                    advisory = {key: assessment.get(key) for key in ('assessment', 'summary')}
+                high = sum(item.severity == 'high' for item in [
+                    *discrepancies, *validation.discrepancies,
+                ])
                 await session.commit()
-                return {'confidence': 0, 'extraction_result': extraction_result.model_dump(mode='json')}, 'human_review'
-            validation = await validate_fdr(session,fdr,extraction_result)
-            bank = await bank_verification_service.verify_with_bank(
-                fdr.bank_name, fdr.fdr_number, fdr.declared_data.get('holder', ''))
-            fdr.bank_data = bank.model_dump(mode='json')
-            if bank.found:
-                fdr.verification_level = VerificationLevel.MOCK_VERIFIED.value
-            items = await fraud_service.compare_records(fdr.declared_data, extracted, bank)
-            await fraud_service.persist_discrepancies(session, fdr.id, items, validation.discrepancies)
-            await trust_score_service.apply_badge(session, fdr.id, persist_workflow_event=False)
+                return {
+                    'bank_found': bool(bank.found),
+                    'verification_source': 'mock' if bank.found else 'none',
+                    'verification_outcome': decision['outcome'],
+                    'verification_reasons': decision['reasons'],
+                    'bank_verification_status': bank.verification_status,
+                    'validation_result': validation.model_dump(mode='json'),
+                    'discrepancy_count': len(discrepancies) + len(validation.discrepancies),
+                    'high_discrepancy_count': high,
+                    'review_assessment': advisory,
+                }, None
+            validation = await engine.validate_fdr_data(session, fdr, extraction_result)
+            return {'validation_result': validation.model_dump(mode='json')}, None
+
+        if claim['node'] == 'detect_discrepancies':
+            from app.schemas.verification import OcrResult
+            extracted = OcrResult.model_validate(fdr.ocr_data or {})
+            discrepancies = await engine.detect_fdr_discrepancies(
+                fdr, extracted, None,
+            )
+            return {'discrepancies': [
+                item.model_dump(mode='json') for item in discrepancies
+            ]}, None
+
+        if claim['node'] == 'verify_bank':
+            from app.schemas.verification import OcrResult
+            bank = await engine.verify_fdr_with_bank(fdr)
+            extracted = OcrResult.model_validate(fdr.ocr_data or {})
+            items = await engine.detect_fdr_discrepancies(fdr, extracted, bank)
+            return {
+                'bank_result': bank.model_dump(mode='json'),
+                'discrepancies': [item.model_dump(mode='json') for item in items],
+            }, None
+
+        if claim['node'] == 'evaluate_policy':
+            from app.schemas.verification import BankVerifyResponse, DiscrepancyOut
+            from app.schemas.workflow import ValidationResult
+            validation_output = await prior_output('validate_fields')
+            bank_output = await prior_output('verify_bank')
+            validation = ValidationResult.model_validate(validation_output['validation_result'])
+            items = [DiscrepancyOut.model_validate(item)
+                     for item in bank_output['discrepancies']]
+            bank = BankVerifyResponse.model_validate(bank_output['bank_result'])
+            result = engine.evaluate_fdr_verification(
+                validation, [*items, *validation.discrepancies], bank,
+            )
             from app.core.intelligence_config import get_intelligence_settings
             from app.services.intelligence_service import assess_fdr, build_features
-            intelligence_assessment = {'assessment': 'unavailable',
-                'summary': 'Standard scrutiny applies.', 'evidence_indices': [], 'provider': 'none'}
+            review_assessment = {
+                'assessment': 'unavailable', 'summary': 'Standard scrutiny applies.',
+                'evidence_indices': [], 'provider': 'none',
+            }
             if get_intelligence_settings().enabled:
                 evidence = [item.model_dump(mode='json') for item in items]
-                evidence.extend(item.model_dump(mode='json') for item in validation.discrepancies)
-                features = build_features(amount=fdr.amount, issue_date=fdr.issue_date,
+                evidence.extend(item.model_dump(mode='json')
+                                for item in validation.discrepancies)
+                features = build_features(
+                    amount=fdr.amount, issue_date=fdr.issue_date,
                     maturity_date=fdr.maturity_date, declared=fdr.declared_data or {},
-                    extracted=extracted.model_dump(mode='json'), discrepancies=evidence)
-                result = await assess_fdr(features)
-                intelligence_assessment = {key: result.get(key) for key in ('assessment', 'summary')}
-            run_key = f"workflow:{claim['workflow_id']}:node:validate_fields:attempt:{claim['attempt']}"
-            session.add(VerificationRun(fdr_id=fdr.id, document_id=doc.id if doc else None,
-                extraction_engine=settings.ocr_engine,
-                source='mock_bank_gateway' if bank.found else 'mock_bank_unavailable',
-                verification_level=VerificationLevel.MOCK_VERIFIED.value if bank.found else VerificationLevel.EXTRACTED.value,
-                idempotency_key=run_key, declared_snapshot=fdr.declared_data,
-                extracted_fields=extracted.model_dump(mode='json'), bank_result=bank.model_dump(mode='json'),
-                discrepancies=[item.model_dump(mode='json') for item in items] +
-                    [item.model_dump(mode='json') for item in validation.discrepancies],
-                confidence=float(extracted.confidence)))
-            unresolved_high = [item for item in items if item.severity == 'high']
-            unresolved_high.extend(item for item in validation.discrepancies if item.severity == 'high')
-            output = {'bank_found': bool(bank.found), 'verification_source': 'mock' if bank.found else 'none',
-                'validation_result': validation.model_dump(mode='json'),
-                'discrepancy_count': len(items) + len(validation.discrepancies),
-                'high_discrepancy_count': len(unresolved_high),
-                'review_assessment': intelligence_assessment}
+                    extracted=(fdr.ocr_data or {}), discrepancies=evidence,
+                )
+                assessment = await assess_fdr(features)
+                review_assessment = {
+                    key: assessment.get(key) for key in ('assessment', 'summary')
+                }
+            return {'decision': result, 'validation_result': validation_output['validation_result'],
+                    'discrepancies': bank_output['discrepancies'],
+                    'bank_result': bank_output['bank_result'],
+                    'review_assessment': review_assessment}, None
+
+        if claim['node'] == 'persist_result':
+            from app.schemas.verification import BankVerifyResponse, DiscrepancyOut, OcrResult
+            from app.schemas.workflow import ValidationResult
+            evaluated = await prior_output('evaluate_policy')
+            context = await prior_output('get_fdr_context')
+            document = await session.get(Document, context['document_id'])
+            if not document: raise InputFailure('The selected FDR document version no longer exists.')
+            extracted = OcrResult.model_validate(fdr.ocr_data or {})
+            bank = BankVerifyResponse.model_validate(evaluated['bank_result'])
+            items = [DiscrepancyOut.model_validate(item)
+                     for item in evaluated['discrepancies']]
+            validation = ValidationResult.model_validate(evaluated['validation_result'])
+            run = await engine.save_fdr_verification_result(
+                session, fdr=fdr, document=document, extracted=extracted, bank=bank,
+                discrepancies=items, validation=validation,
+                workflow_id=claim['workflow_id'], attempt=claim['attempt'],
+            )
             await session.commit()
-            # OCR/registry discrepancies are evidence for an official to review,
-            # not proof that the institution must replace its scan. A new upload
-            # cannot resolve a duplicate registry reference and may repeat the
-            # same OCR result, creating an endless correction loop.
-            return output, None
+            return {'verification_run_id': run.id, 'decision': evaluated['decision'],
+                    'bank_found': bool(bank.found),
+                    'bank_verification_status': bank.verification_status,
+                    'discrepancy_count': len(items) + len(validation.discrepancies),
+                    'high_discrepancy_count': sum(
+                        item.severity == 'high'
+                        for item in [*items, *validation.discrepancies]
+                    )}, None
 
         if claim['node'] == 'route_case':
             high_rows = list((await session.scalars(select(Discrepancy).where(
@@ -450,7 +629,7 @@ async def _finish_node(claim: dict, output: dict, branch: str | None):
                 actor_type='system', institution_id=instance.institution_id)
         else:
             _, instance.execution_state = workflow_transition(instance, 'NODE_SUCCEEDED')
-            following = next_node(node.node_key, branch)
+            following = next_node(node.node_key, branch, instance.workflow_version)
             instance.current_node = following
             instance.version += 1
             if following:
@@ -460,6 +639,9 @@ async def _finish_node(claim: dict, output: dict, branch: str | None):
             await publish(session,instance.id,'state.changed',{'lifecycle_state':instance.lifecycle_state,
                 'execution_state':instance.execution_state,'current_node':instance.current_node},
                 f'workflow:{instance.id}:state:{instance.version}:{instance.execution_state}:{instance.current_node or "waiting"}')
+        if node.node_key == 'route_case' or branch == 'correction':
+            from app.services.command_workflow_service import mark_workflow_reference_finished
+            await mark_workflow_reference_finished(session, instance.id)
         await session.commit()
 
 
@@ -501,6 +683,12 @@ async def _fail_node(claim: dict, exc: Exception):
         await publish(session,instance.id,'node.failed',{'node_execution_id':node.id,
             'node_key':node.node_key,'error_code':node.error_code,'error_class':node.error_class},
             f'workflow-node:{node.id}:failed')
+        if instance.execution_state in {
+            ExecutionState.FAILED.value, ExecutionState.BLOCKED.value,
+            ExecutionState.CANCELLED.value,
+        }:
+            from app.services.command_workflow_service import mark_workflow_reference_finished
+            await mark_workflow_reference_finished(session, instance.id)
         await session.commit()
 
 

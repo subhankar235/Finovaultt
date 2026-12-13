@@ -4,7 +4,7 @@ from celery import Celery
 from celery.schedules import crontab
 import asyncio
 import sys
-from kombu import Queue
+from kombu import Exchange, Queue
 
 
 from app.core.config import get_settings
@@ -16,10 +16,22 @@ celery_app.conf.task_always_eager=settings.celery_task_always_eager
 celery_app.conf.task_eager_propagates=True
 celery_app.conf.task_acks_late=True
 celery_app.conf.task_reject_on_worker_lost=True
+celery_app.conf.worker_cancel_long_running_tasks_on_connection_loss=True
 celery_app.conf.worker_prefetch_multiplier=1
+celery_app.conf.broker_connection_retry=True
+celery_app.conf.broker_connection_retry_on_startup=True
+celery_app.conf.broker_connection_max_retries=None
 celery_app.conf.task_default_queue='celery'
-celery_app.conf.task_queues=(Queue('celery'), Queue('commands'))
+task_exchange = Exchange('celery', type='direct')
+celery_app.conf.task_default_exchange = task_exchange.name
+celery_app.conf.task_default_exchange_type = task_exchange.type
+celery_app.conf.task_default_routing_key = 'celery'
+celery_app.conf.task_queues=(
+    Queue('celery', exchange=task_exchange, routing_key='celery'),
+    Queue('commands', exchange=task_exchange, routing_key='commands'),
+)
 celery_app.conf.task_routes={
+    'app.workers.tasks_workflow.process_workflow': {'queue': 'celery', 'routing_key': 'celery'},
     'app.workers.tasks_commands.process_command': {'queue': 'commands'},
 }
 celery_app.conf.timezone=settings.rules_default_tz

@@ -57,6 +57,7 @@ async def _recover_expired_commands():
             select(CommandExecution)
             .where(
                 CommandExecution.status == 'running',
+                CommandExecution.execution_stage != 'waiting_workflows',
                 or_(CommandExecution.worker_lease_until.is_(None),
                     CommandExecution.worker_lease_until <= now),
             )

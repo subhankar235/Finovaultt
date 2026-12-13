@@ -109,6 +109,26 @@ export default function CommandResult() {
             {command.execution.execution_duration_ms != null ? ` · execution ${(command.execution.execution_duration_ms / 1000).toFixed(1)}s` : ''}
           </p>
         )}
+        {command.workflow_references?.length > 0 && (
+          <section className="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-4">
+            <h2 className="text-sm font-semibold">Linked background workflows</h2>
+            <ul className="mt-2 space-y-2 text-sm">
+              {command.workflow_references.map((reference) => (
+                <li key={`${reference.workflow_id}-${reference.task_id}`}>
+                  <Link
+                    to={`/official/workflows/${reference.workflow_id}`}
+                    className="font-medium text-indigo-700 underline"
+                  >
+                    FDR workflow #{reference.workflow_id}
+                  </Link>
+                  {' · '}{reference.status}
+                  {reference.result_reference?.verification_run_id
+                    ? ` · verification run #${reference.result_reference.verification_run_id}` : ''}
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
 
         {command.result_summary && (
           <div className="prose prose-sm mt-4 max-w-none rounded bg-slate-50 p-4">
@@ -129,6 +149,11 @@ export default function CommandResult() {
                   </div>
                 )}
                 <StructuredToolResult step={step} />
+                {step.workflow_results?.length > 0 && (
+                  <pre className="mt-3 max-h-80 overflow-auto rounded bg-slate-50 p-3 text-xs">
+                    {JSON.stringify(step.workflow_results, null, 2)}
+                  </pre>
+                )}
               </section>
             ))}
           </div>

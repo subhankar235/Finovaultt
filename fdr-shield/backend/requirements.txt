@@ -18,6 +18,7 @@ redis
 boto3                # works with MinIO (S3 compatible)
 httpx
 pdf2image
+pypdf>=5,<7
 Pillow
 aiosmtplib           # free SMTP (Mailhog in dev, Gmail SMTP in prod)
 python-telegram-bot  # free alert channel (WhatsApp replacement)

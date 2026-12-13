@@ -18,6 +18,8 @@ logger = logging.getLogger(__name__)
 
 async def extract_fdr_fields(file_bytes: bytes, content_type: str, *, raise_errors: bool = False) -> OcrResult:
     try:
+        if content_type == "application/pdf":
+            return await _extract_pdf_fields(file_bytes)
         pages = await _to_pages(file_bytes, content_type)
         values = await get_engine().extract(pages)
         result = OcrResult(
@@ -68,6 +70,54 @@ async def _to_pages(file_bytes: bytes, content_type: str) -> list[bytes]:
     with Image.open(BytesIO(file_bytes)) as image:
         output=BytesIO(); ImageOps.exif_transpose(image).convert('RGB').save(output,format='JPEG',quality=90)
         return [output.getvalue()]
+
+
+def _extract_pdf_text(file_bytes: bytes) -> str:
+    """Read embedded text from at most two pages without rasterizing the PDF."""
+    from pypdf import PdfReader
+
+    try:
+        reader = PdfReader(BytesIO(file_bytes), strict=False)
+        return "\n".join((page.extract_text() or "") for page in reader.pages[:2]).strip()
+    except Exception as exc:
+        logger.info("Embedded PDF text unavailable (%s); falling back to visual OCR", type(exc).__name__)
+        return ""
+
+
+async def _extract_pdf_fields(file_bytes: bytes) -> OcrResult:
+    """Prefer embedded PDF text; use configured visual OCR only if fields remain."""
+    text = await asyncio.to_thread(_extract_pdf_text, file_bytes)
+    text_result = await parse_fdr_text(text) if text else OcrResult()
+    if text_result.confidence >= 1:
+        return text_result
+
+    pages = await _to_pages(file_bytes, "application/pdf")
+    values = await get_engine().extract(pages)
+    visual_result = OcrResult(
+        fdr_number=_optional_text(values.get("fdr_number")),
+        bank_name=_optional_text(values.get("bank_name")),
+        branch=_optional_text(values.get("branch")),
+        holder_name=_optional_text(values.get("holder_name")),
+        amount=_amount(values.get("amount")),
+        issue_date=_parse_date(values.get("issue_date")),
+        maturity_date=_parse_date(values.get("maturity_date")),
+        confidence=0,
+        document_format=values.get("document_format") or "not_checked",
+        format_reason=_optional_text(values.get("format_reason")),
+    )
+    # Prefer parsed embedded text field-by-field; use visual OCR only where
+    # the text layer did not yield a value. Never use provider values as policy.
+    merged = {}
+    fields = (
+        "fdr_number", "bank_name", "branch", "holder_name", "amount",
+        "issue_date", "maturity_date",
+    )
+    for field in fields:
+        merged[field] = getattr(text_result, field) or getattr(visual_result, field)
+    merged["document_format"] = visual_result.document_format
+    merged["format_reason"] = visual_result.format_reason
+    merged["confidence"] = sum(merged[field] is not None for field in fields) / len(fields)
+    return OcrResult(**merged)
 
 
 def _optional_text(value: object) -> str | None:
@@ -271,7 +321,7 @@ async def parse_fdr_text(raw_text: str) -> OcrResult:
         r'\bin\s+the\s+name\s+of\b',
         r'\bin\s+favou?r\s+of\b',
         r'^\s*(?:holder|depositor|applicant)\s*[:#-]\s*',
-        r'\bname(?:s|\s*\(s\))?\b',
+        r'(?<!bank )(?<!branch )\bname(?:s|\s*\(s\))?\b',
     )):
         candidate=re.split(
             r'\s{2,}|\b(?:customer\s+(?:number|id|no\.?)|customer\s+since|'

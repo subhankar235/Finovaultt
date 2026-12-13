@@ -31,7 +31,7 @@ async def verify_with_bank(bank_name: str, fdr_number: str, holder: str) -> Bank
     except (httpx.HTTPError, ValueError, TypeError) as exc:
         logger.warning('Demo bank verification unavailable (%s).', type(exc).__name__)
         return BankVerifyResponse(found=False,verification_status='gateway_unavailable',
-            verification_message='The configured demo bank gateway did not respond successfully after retries. This is a service-availability issue, not a “no matching FDR” result; independent bank verification is not configured.')
+            verification_message='The configured demo bank gateway did not respond successfully. This is a service-availability issue, not a “no matching FDR” result; independent bank verification is not configured.')
 
 
 async def list_supported_banks() -> list[str]:

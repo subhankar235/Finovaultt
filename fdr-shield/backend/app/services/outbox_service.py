@@ -96,13 +96,13 @@ async def dispatch_batch(session: AsyncSession, limit: int = 20) -> dict:
             row.locked_until = None; dead += 1
             continue
 
-        if row.event_type in {'WORKFLOW_WAKE','COMMAND_EXECUTE'}:
+        if row.event_type in {'WORKFLOW_WAKE','COMMAND_EXECUTE','COMMAND_RESUME'}:
             try:
                 if row.event_type == 'WORKFLOW_WAKE':
                     from app.workers.tasks_workflow import process_workflow
                     process_workflow.apply_async(args=[int(row.payload['workflow_instance_id'])],
                         task_id=f'outbox-{row.id}', headers={'outbox_id': row.id,
-                            'idempotency_key': row.idempotency_key})
+                            'idempotency_key': row.idempotency_key}, queue='celery')
                 else:
                     from app.workers.tasks_commands import process_command
                     process_command.apply_async(args=[int(row.payload['command_id'])],
@@ -113,7 +113,7 @@ async def dispatch_batch(session: AsyncSession, limit: int = 20) -> dict:
                     'outbox_id': row.id,
                     'aggregate_id': row.aggregate_id,
                     'event_type': row.event_type,
-                    'queue_name': 'commands' if row.event_type == 'COMMAND_EXECUTE' else 'celery',
+                    'queue_name': 'commands' if row.event_type in {'COMMAND_EXECUTE', 'COMMAND_RESUME'} else 'celery',
                     'outbox_attempt': row.attempts + 1,
                 })
                 row.status = 'sent'; row.sent_at = now; row.last_error = None

@@ -73,6 +73,7 @@ def test_submit_creates_case_workflow_event_and_outbox_in_one_transaction():
             fdr=await session.scalar(select(FDR).where(FDR.fdr_number=='P15-FDR-1'))
             workflow=await session.scalar(select(WorkflowInstance).where(WorkflowInstance.fdr_id==fdr.id))
             assert fdr and workflow
+            assert workflow.workflow_version == 'fdr-case-v2'
             assert await session.scalar(select(func.count(WorkflowEvent.id)).where(WorkflowEvent.workflow_instance_id==workflow.id))>=1
             assert await session.scalar(select(func.count(OutboxEvent.id)).where(OutboxEvent.aggregate_id==str(workflow.id)))==1
             await session.rollback()

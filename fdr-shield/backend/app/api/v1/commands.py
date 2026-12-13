@@ -25,6 +25,11 @@ logger = logging.getLogger(__name__)
 COMMAND_ACTORS=require_roles(Role.INSTITUTION,Role.AICTE_OFFICIAL,Role.ADMIN)
 
 
+async def _workflow_references(session: AsyncSession, command_id: int) -> list[dict]:
+    from app.services.command_workflow_service import get_command_workflow_references
+    return await get_command_workflow_references(session, command_id)
+
+
 async def _nudge_outbox_dispatch(session: AsyncSession) -> None:
     """Commit the queued command/outbox row and trigger immediate Celery dispatch."""
     try:
@@ -140,6 +145,7 @@ async def interpret_command(
         'requires_confirmation': command.requires_confirmation,
         'queued': command.status in {'confirmed','scheduled','running'},
         'execution': _execution_telemetry(command),
+        'workflow_references': await _workflow_references(session, command.id),
         'result_summary':_user_safe_summary(command.result_summary, command.id),
         'scheduled_at':command.scheduled_at,
         'warnings': plan.get('warnings', []),
@@ -238,6 +244,7 @@ async def command_detail(
         'updated_at': command.updated_at,
         'scheduled_at': command.scheduled_at,
         'execution': _execution_telemetry(command),
+        'workflow_references': await _workflow_references(session, command.id),
     }
 
 
@@ -256,6 +263,7 @@ async def command_stream(
 
     async def stream():
         # Emit initial state snapshot immediately
+        initial_workflow_references = await _workflow_references(session, command.id)
         snapshot = {
             'status': command.status,
             'steps': _user_safe_steps(command.steps),
@@ -263,6 +271,7 @@ async def command_stream(
             'updated_at': command.updated_at,
             'scheduled_at': command.scheduled_at,
             'execution': _execution_telemetry(command),
+            'workflow_references': initial_workflow_references,
         }
         yield f'event: command.progress\ndata: {json.dumps(snapshot, default=str)}\n\n'
         terminal_statuses = {'succeeded', 'failed', 'partially_completed', 'blocked', 'cancelled'}
@@ -273,6 +282,7 @@ async def command_stream(
             command.status,
             str(command.updated_at),
             json.dumps(command.steps or [], sort_keys=True, default=str),
+            json.dumps(initial_workflow_references, sort_keys=True, default=str),
         )
         channel = f"command:{command_id}"
         async for event in bus.subscribe(channel):
@@ -296,10 +306,14 @@ async def command_stream(
                 # Heartbeat
                 yield ': heartbeat\n\n'
                 if live_command:
+                    workflow_references = await _workflow_references(
+                        check_session, live_command.id,
+                    )
                     live_sig = (
                         live_command.status,
                         str(live_command.updated_at),
                         json.dumps(live_command.steps or [], sort_keys=True, default=str),
+                        json.dumps(workflow_references, sort_keys=True, default=str),
                     )
                     if live_sig != last_snapshot_sig or live_command.status in terminal_statuses:
                         last_snapshot_sig = live_sig
@@ -310,6 +324,7 @@ async def command_stream(
                             'updated_at': live_command.updated_at,
                             'scheduled_at': live_command.scheduled_at,
                             'execution': _execution_telemetry(live_command),
+                            'workflow_references': workflow_references,
                         }
                         yield f'event: command.progress\ndata: {json.dumps(snap, default=str)}\n\n'
                         if live_command.status in terminal_statuses:

@@ -39,7 +39,7 @@ class WorkflowInstance(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     fdr_id: Mapped[int] = mapped_column(ForeignKey('fdrs.id'), nullable=False, index=True)
     institution_id: Mapped[int] = mapped_column(ForeignKey('institutions.id'), nullable=False, index=True)
-    workflow_version: Mapped[str] = mapped_column(String(80), default='fdr-case-v1')
+    workflow_version: Mapped[str] = mapped_column(String(80), default='fdr-case-v2')
     execution_version: Mapped[int] = mapped_column(Integer, default=1)
     lifecycle_state: Mapped[str] = mapped_column(String(40), nullable=False)
     execution_state: Mapped[str] = mapped_column(String(32), nullable=False, default='not_started')
@@ -304,6 +304,30 @@ class CommandTaskExecution(Base):
     idempotency_key: Mapped[str] = mapped_column(String(160), nullable=False, unique=True)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+
+
+class CommandWorkflowReference(Base):
+    """Durable link from an AI command task to the FDR workflow it started."""
+    __tablename__ = 'command_workflow_references'
+    __table_args__ = (
+        UniqueConstraint('command_id', 'task_id', 'workflow_instance_id',
+                         name='uq_command_workflow_reference'),
+        Index('ix_command_workflow_status', 'command_id', 'current_status'),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    command_id: Mapped[int] = mapped_column(
+        ForeignKey('command_executions.id', ondelete='CASCADE'), nullable=False,
+    )
+    task_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    workflow_instance_id: Mapped[int] = mapped_column(
+        ForeignKey('workflow_instances.id'), nullable=False,
+    )
+    workflow_type: Mapped[str] = mapped_column(String(80), nullable=False)
+    external_reference: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    current_status: Mapped[str] = mapped_column(String(32), nullable=False, default='queued')
+    result_reference: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
 

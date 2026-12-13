@@ -155,6 +155,45 @@ describe('NidhiTrack UI smoke tests', () => {
     expect(screen.getByText(/^Est\..*left$/)).toBeInTheDocument();
   });
 
+  it('shows an asynchronous FDR workflow as waiting rather than completed', async () => {
+    client.get.mockImplementation((url) => {
+      if (url === '/commands') return Promise.resolve({ data: [{
+        id: 72,
+        raw_command: 'Recheck one FDR',
+        status: 'running',
+        mode: 'action',
+      }] });
+      if (url === '/commands/72') return Promise.resolve({ data: {
+        id: 72,
+        status: 'running',
+        execution: { stage: 'waiting_workflows', claimed_at: new Date().toISOString() },
+        workflow_references: [{ task_id: 'recheck', workflow_id: 901, status: 'running' }],
+        steps: [{
+          step: 1,
+          task_id: 'recheck',
+          tool: 'recheck_document',
+          status: 'waiting',
+          execution_steps: [
+            { step: 1, label: 'Check authorization and prerequisites', status: 'succeeded' },
+            { step: 2, label: 'Run recheck document', status: 'succeeded' },
+            { step: 3, label: 'Validate and persist result', status: 'waiting' },
+          ],
+        }],
+      } });
+      return Promise.reject(new Error(`Unexpected GET ${url}`));
+    });
+    renderWithQueryClient(<MemoryRouter><CommandCenter/></MemoryRouter>);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Show previous results (1)' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Recheck one FDR/ }));
+
+    expect(await screen.findByText(/Waiting for background workflows · command is still in progress/)).toBeInTheDocument();
+    expect(screen.getByText('FDR workflow #901 · running')).toBeInTheDocument();
+    expect(screen.getAllByText('Waiting for workflow')).toHaveLength(2);
+    expect(screen.queryByText(/^Est\..*left$/)).not.toBeInTheDocument();
+    expect(screen.queryByText('100% completed')).not.toBeInTheDocument();
+  });
+
   it('does not show stale planned substeps after a legacy worker reports task completion or failure', async () => {
     const plannedPhases = [
       { step: 1, label: 'Check authorization and prerequisites', status: 'pending' },

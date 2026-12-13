@@ -39,9 +39,10 @@ class EventBus:
                 client = aioredis.from_url(settings.redis_url, decode_responses=True)
                 await client.ping()
                 self._redis_client = client
-                logger.info("Connected to Redis pub/sub: %s", settings.redis_url)
+                # Never log the broker URL: it may embed credentials.
+                logger.info("Connected to Redis pub/sub")
             except Exception as exc:
-                logger.debug("Redis pub/sub not available, using in-memory bus: %s", exc)
+                logger.debug("Redis pub/sub unavailable (%s); using in-memory bus", type(exc).__name__)
                 self._redis_client = None
         return self._redis_client
 
@@ -74,7 +75,7 @@ class EventBus:
                 }, default=str)
                 await redis.publish(f"fdrshield:{channel}", message)
         except Exception as exc:
-            logger.debug("Redis publish skipped: %s", exc)
+            logger.debug("Redis publish skipped (%s)", type(exc).__name__)
 
     async def subscribe(self, channel: str) -> AsyncGenerator[BroadcastEvent | None, None]:
         """Subscribe to a channel and yield BroadcastEvents from local bus and Redis pub/sub."""

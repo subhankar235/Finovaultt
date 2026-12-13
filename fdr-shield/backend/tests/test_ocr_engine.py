@@ -133,6 +133,65 @@ def test_amount_text_is_normalized_without_discarding_other_fields(monkeypatch, 
     assert result['amount']==expected
 
 
+def test_searchable_pdf_uses_embedded_text_before_visual_ocr(monkeypatch):
+    from pypdf import PdfWriter
+
+    writer = PdfWriter()
+    writer.add_blank_page(width=612, height=792)
+    output = BytesIO()
+    writer.write(output)
+
+    async def unexpected_ocr(_pages):
+        raise AssertionError("complete embedded PDF text should avoid visual OCR")
+
+    monkeypatch.setattr(ocr_service, "_extract_pdf_text", lambda _data: """
+        FDR No: SBI123456
+        Bank Name: State Bank of India
+        Branch: Main Branch
+        Name of Depositor: Example Institute
+        Deposit Amount: INR 100000
+        Date of Issue: 01/01/2025
+        Date of Maturity: 01/01/2026
+    """)
+    monkeypatch.setattr(ocr_service, "_to_pages", unexpected_ocr)
+
+    result = asyncio.run(ocr_service.extract_fdr_fields(
+        output.getvalue(), "application/pdf", raise_errors=True,
+    ))
+
+    assert result.fdr_number == "SBI123456"
+    assert result.bank_name == "State Bank of India"
+    assert result.holder_name == "Example Institute"
+    assert result.amount == Decimal("100000")
+    assert result.confidence == 1
+
+
+def test_scanned_pdf_falls_back_to_configured_visual_ocr(monkeypatch):
+    async def fake_pages(_data, _content_type):
+        return [b"rendered-page"]
+
+    class FakeEngine:
+        async def extract(self, pages):
+            assert pages == [b"rendered-page"]
+            return {
+                "fdr_number": "FD0000123", "bank_name": "SBI",
+                "branch": None, "holder_name": "Example Holder",
+                "amount": "25000", "issue_date": "2025-01-01",
+                "maturity_date": "2026-01-01",
+            }
+
+    monkeypatch.setattr(ocr_service, "_extract_pdf_text", lambda _data: "")
+    monkeypatch.setattr(ocr_service, "_to_pages", fake_pages)
+    monkeypatch.setattr(ocr_service, "get_engine", lambda: FakeEngine())
+
+    result = asyncio.run(ocr_service.extract_fdr_fields(
+        b"%PDF-fixture", "application/pdf", raise_errors=True,
+    ))
+
+    assert result.fdr_number == "FD0000123"
+    assert result.confidence == 6 / 7
+
+
 def test_not_fdr_like_format_assessment_preserves_readable_fields(monkeypatch):
     from app.integrations.ocr.reference_formats import clear_reference_cache
     clear_reference_cache()

@@ -116,7 +116,7 @@ class SummarizeFailedNotificationsArgs(StrictCommandArgs):
 
 class RecheckDocumentArgs(StrictCommandArgs):
     fdr_ref: str | list[str] | None = None
-    limit: int | None = Field(default=None, ge=1, le=20)
+    limit: int | None = Field(default=None, ge=1, le=100)
     state: Optional[Literal[
         'submitted', 'under_scrutiny', 'verified', 'mismatch',
         'renewal_requested', 'expired', 'release_requested', 'released',
@@ -228,6 +228,9 @@ class ToolDefinition:
     side_effect_class: str = ''
     approval_policy: str = ''
     timeout_seconds: int = 30
+    execution_type: Literal['synchronous', 'asynchronous'] = 'synchronous'
+    result_retrieval_method: str | None = None
+    verification_method: str | None = None
     retry_policy: dict[str, Any] = field(default_factory=lambda: {'max_attempts': 1, 'retry_on': []})
     idempotent: bool | None = None
     output_schema: dict[str, Any] = field(default_factory=lambda: {
@@ -706,9 +709,9 @@ async def preview_recheck_document(session: AsyncSession, actor: User, args: Rec
             'Provide either explicit FDR reference(s) or a recent-record limit for verification.'
         )
     if args.fdr_ids is not None:
-        if not args.fdr_ids or len(args.fdr_ids) > 20:
+        if not args.fdr_ids or len(args.fdr_ids) > 100:
             raise InvalidStateTransition(
-                'Verification supports 1 to 20 explicitly identified or recently created FDRs per request.'
+                'Verification supports 1 to 100 explicitly identified or recently created FDRs per request.'
             )
         query = select(FDR).where(FDR.id.in_(args.fdr_ids))
         if actor.role == Role.INSTITUTION.value:
@@ -727,9 +730,9 @@ async def preview_recheck_document(session: AsyncSession, actor: User, args: Rec
         selected_fdrs = rows
     else:
         refs = [args.fdr_ref] if isinstance(args.fdr_ref, str) else args.fdr_ref
-        if not refs or len(refs) > 20:
+        if not refs or len(refs) > 100:
             raise InvalidStateTransition(
-                'Verification supports 1 to 20 explicitly identified or recently created FDRs per request.'
+                'Verification supports 1 to 100 explicitly identified or recently created FDRs per request.'
             )
         selected_fdrs = [
             await resolve_fdr_reference(session, actor, ref) for ref in refs
@@ -850,7 +853,18 @@ async def execute_recheck_document(session: AsyncSession, actor: User, args: Rec
                 'new_workflow_id': wf.id,
                 'execution_version': wf.execution_version,
             })
-    return {'rechecked_count': len(results), 'cases': results}
+    return {
+        'rechecked_count': len(results),
+        'cases': results,
+        'workflow_references': [
+            {
+                'workflow_id': item['new_workflow_id'],
+                'workflow_type': 'fdr_verification',
+                'external_reference': str(item['execution_version']),
+            }
+            for item in results
+        ],
+    }
 
 
 # 6. retry_node(exec_id) — mutating; yes
@@ -1165,7 +1179,7 @@ TOOLS: Dict[str, ToolDefinition] = {
         tool_type='mutating',
         args_model=RecheckDocumentArgs,
         required_roles={Role.AICTE_OFFICIAL.value},
-        max_batch_size=20,
+        max_batch_size=100,
         is_bulk=True,
         description=(
             'Start a confirmed fresh OCR, validation, and configured demo-bank-gateway workflow '
@@ -1174,6 +1188,9 @@ TOOLS: Dict[str, ToolDefinition] = {
         confirmation_check=lambda args, targets: True,
         preview=preview_recheck_document,
         execute=execute_recheck_document,
+        execution_type='asynchronous',
+        result_retrieval_method='workflow_instance_and_latest_verification_run',
+        verification_method='workflow_terminal_state_and_verification_run',
     ),
     'retry_node': ToolDefinition(
         name='retry_node',
