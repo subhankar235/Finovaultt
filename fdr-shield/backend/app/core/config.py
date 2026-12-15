@@ -39,9 +39,11 @@ class Settings(BaseSettings):
     email_provider: str = 'smtp'
     email_enabled: bool = False
     resend_api_key: str = ''
+    resend_webhook_secret: str = ''
     email_from: str = 'onboarding@resend.dev'
     email_from_name: str = 'NidhiTrack'
     app_base_url: str = 'http://localhost:5173'
+    notification_email_verification_minutes: int = 20
     telegram_bot_token: str = ''
     ocr_engine: str = 'disabled'
     ollama_base_url: str = ''

@@ -7,6 +7,7 @@ import AIResponseRenderer from '../../components/command/AIResponseRenderer';
 import ExecutionGraph from '../../components/command/ExecutionGraph';
 import AgentMemoryPanel from '../../components/command/AgentMemoryPanel';
 import EmailNotificationSettings from '../../components/notifications/EmailNotificationSettings';
+import ScheduleManager from '../../components/command/ScheduleManager';
 
 const taskLabels = {
   list_recent_fdrs: 'Retrieve recent FDR records',
@@ -363,6 +364,7 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
 
       <AgentMemoryPanel commandId={progress?.command_id} />
       <EmailNotificationSettings />
+      <ScheduleManager />
 
       {visibleChatMessages.length > 0 && (
         <section className="mt-5 space-y-3" aria-label="Assistant conversation" aria-live="polite">

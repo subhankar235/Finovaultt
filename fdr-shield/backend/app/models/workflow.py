@@ -347,3 +347,95 @@ class NotificationDeliveryAttempt(Base):
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     scheduled_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ScheduledTask(Base):
+    """User-owned recurring or one-shot Command Center schedule."""
+    __tablename__ = 'scheduled_tasks'
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('active','paused','cancelled','completed','error')",
+            name='ck_scheduled_task_status',
+        ),
+        Index('ix_scheduled_task_due', 'status', 'next_run_at'),
+        Index('ix_scheduled_task_owner', 'user_id', 'created_at'),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'), nullable=False)
+    organization_id: Mapped[int | None] = mapped_column(ForeignKey('institutions.id'), nullable=True)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    command_text: Mapped[str] = mapped_column(Text, nullable=False)
+    trigger_definition: Mapped[dict] = mapped_column(JSON, nullable=False)
+    timezone: Mapped[str] = mapped_column(String(80), nullable=False)
+    next_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default='active')
+    notify_on_completion: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+
+
+class ScheduledExecution(Base):
+    """One durable occurrence of a ScheduledTask."""
+    __tablename__ = 'scheduled_executions'
+    __table_args__ = (
+        UniqueConstraint('scheduled_task_id', 'occurrence_key', name='uq_schedule_occurrence'),
+        CheckConstraint(
+            "status IN ('pending','queued','running','awaiting_approval','succeeded',"
+            "'partially_completed','failed','blocked','cancelled')",
+            name='ck_scheduled_execution_status',
+        ),
+        Index('ix_scheduled_execution_task_time', 'scheduled_task_id', 'scheduled_for'),
+        Index('ix_scheduled_execution_recovery', 'status', 'updated_at'),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    scheduled_task_id: Mapped[int] = mapped_column(
+        ForeignKey('scheduled_tasks.id', ondelete='CASCADE'), nullable=False,
+    )
+    command_id: Mapped[int | None] = mapped_column(
+        ForeignKey('command_executions.id', ondelete='SET NULL'), nullable=True,
+    )
+    occurrence_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    scheduled_for: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    dispatcher_detected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    queued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    worker_received_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    notification_enqueued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    notification_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default='pending')
+    result: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+
+
+class ScheduledEmailDelivery(Base):
+    """Per-occurrence email state; independent of the business execution lifecycle."""
+    __tablename__ = 'scheduled_email_deliveries'
+    __table_args__ = (
+        UniqueConstraint('scheduled_execution_id', 'notification_type',
+                         name='uq_scheduled_email_occurrence_type'),
+        Index('ix_scheduled_email_delivery_status', 'status', 'next_attempt_at'),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    scheduled_execution_id: Mapped[int] = mapped_column(
+        ForeignKey('scheduled_executions.id', ondelete='CASCADE'), nullable=False,
+    )
+    user_id: Mapped[int] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'), nullable=False)
+    notification_type: Mapped[str] = mapped_column(String(40), nullable=False)
+    recipient: Mapped[str] = mapped_column(String(255), nullable=False)
+    payload: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    provider: Mapped[str] = mapped_column(String(40), nullable=False)
+    provider_message_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default='pending')
+    attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)

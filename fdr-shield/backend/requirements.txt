@@ -17,6 +17,7 @@ celery[redis]==5.4.*
 redis
 boto3                # works with MinIO (S3 compatible)
 httpx
+python-dateutil>=2.9,<3
 pdf2image
 pypdf>=5,<7
 Pillow

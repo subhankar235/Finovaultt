@@ -8,7 +8,10 @@ export default function InstitutionRegistrations() {
   const queryClient = useQueryClient();
   const toast = useToast();
   const query = useQuery({ queryKey: ['official-institution-registrations'],
-    queryFn: () => client.get('/institutions/registrations').then(response => response.data) });
+    queryFn: () => client.get('/institutions/registrations').then(response => response.data),
+    refetchInterval: 10000,
+    refetchOnWindowFocus: true,
+  });
   const decision = useMutation({
     mutationFn: ({ id, decision: choice, reason }) => client.post(`/institutions/registrations/${id}/decision`, {
       decision: choice, reason,

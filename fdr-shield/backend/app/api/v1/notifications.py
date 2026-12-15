@@ -14,7 +14,7 @@ from app.models.workflow import NotificationDeliveryAttempt, OutboxEvent
 from app.core.enums import Role
 from app.services.audit_service import record
 from datetime import datetime, timezone
-from app.schemas.agent_memory import NotificationEmailPreferenceIn
+from app.schemas.agent_memory import NotificationEmailPreferenceIn, NotificationEmailVerifyIn
 from app.services import notification_email_preference_service as email_preference_service
 
 router = APIRouter()
@@ -60,9 +60,17 @@ async def put_email_preference(
     }
 
 
-@router.get('/email-preference/verify')
-async def verify_email_preference_link(token: str, session=Depends(get_session)):
-    result = await email_preference_service.verify_token(session, token)
+@router.get('/email-preference/verify/status')
+async def inspect_email_preference_link(token: str, session=Depends(get_session)):
+    return await email_preference_service.inspect_token(session, token)
+
+
+@router.post('/email-preference/verify')
+async def verify_email_preference_link(
+    body: NotificationEmailVerifyIn,
+    session=Depends(get_session),
+):
+    result = await email_preference_service.verify_token(session, body.token)
     return {**result, 'message': 'Email address verified. Sign in to manage notification settings.'}
 
 

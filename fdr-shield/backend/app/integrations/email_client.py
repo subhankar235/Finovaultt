@@ -72,14 +72,16 @@ async def send_email(to: str, subject: str, html_body: str) -> bool:
 
 async def send_custom_email_verification(to: str, token: str) -> bool:
     from html import escape
+    from urllib.parse import urlencode
     from app.core.config import get_settings
 
     base_url = get_settings().app_base_url.rstrip('/')
-    link = f'{base_url}/verify-notification-email?token={token}'
+    link = f'{base_url}/verify-notification-email?{urlencode({"token": token})}'
     return await send_email(
         to,
         'Verify your NidhiTrack notification email',
         '<p>Confirm this address to receive NidhiTrack notifications.</p>'
         f'<p><a href="{escape(link, quote=True)}">Verify email address</a></p>'
-        '<p>This link expires in 20 minutes. If you did not request this, ignore this email.</p>',
+        f'<p>This link expires in {get_settings().notification_email_verification_minutes} minutes. '
+        'If you did not request this, ignore this email.</p>',
     )

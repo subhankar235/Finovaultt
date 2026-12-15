@@ -21,6 +21,8 @@ export default function AdminAccounts({ registrations = false, officialRegistrat
           params: includeDecided ? { include_decided: true } : undefined,
         }).then(response => response.data)
       : client.get('/admin/users').then(response => response.data),
+    refetchInterval: registrations ? 10000 : false,
+    refetchOnWindowFocus: true,
   });
 
   const create = useMutation({

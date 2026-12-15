@@ -231,7 +231,9 @@ async def reset_password(body: ResetPasswordRequest, session: AsyncSession = Dep
 async def register_institution(body: InstitutionRegistrationRequest, request: Request,
                                 session: AsyncSession = Depends(get_session)):
     await auth_service.throttle_public_action(session, 'register', str(body.email), get_client_ip(request), 5, 60)
-    try: await auth_service.register_institution(session, body, get_client_ip(request))
+    try:
+        await auth_service.register_institution(session, body, get_client_ip(request))
+        await session.commit()
     except IntegrityError:
         await session.rollback()
     except ValueError as exc: raise HTTPException(422, str(exc)) from exc
@@ -244,6 +246,7 @@ async def register_official(body: OfficialRegistrationRequest, request: Request,
     await auth_service.throttle_public_action(session, 'official_register', str(body.email), get_client_ip(request), 5, 60)
     try:
         await auth_service.register_official(session, body, get_client_ip(request))
+        await session.commit()
     except IntegrityError:
         await session.rollback()
     except ValueError as exc:
