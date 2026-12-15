@@ -834,6 +834,12 @@ def test_recheck_preflights_duplicate_number_records_and_rolls_back_partial_batc
             await session.commit()
             record_ids=[row.id for row in records]
 
+            duplicate_preview=await preview_recheck_document(
+                session,actor,RecheckDocumentArgs(fdr_ref='DUP-100'),
+            )
+            assert {target['fdr_id'] for target in duplicate_preview['targets']} == set(record_ids)
+            assert all(target['duplicate_reference'] for target in duplicate_preview['targets'])
+
             recent=await preview_list_recent_fdrs(
                 session,actor,ListRecentFdrsArgs(limit=2),
             )

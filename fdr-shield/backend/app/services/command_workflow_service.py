@@ -107,9 +107,6 @@ async def mark_workflow_reference_finished(
         previous = reference.current_status
         verification = await session.scalar(select(VerificationRun).where(
             VerificationRun.fdr_id == workflow.fdr_id,
-            VerificationRun.idempotency_key.like(
-                f'workflow:{workflow.id}:node:validate_fields:%'
-            ),
         ).order_by(VerificationRun.created_at.desc()).limit(1))
         reference.current_status = reference_status
         reference.result_reference = {
@@ -232,9 +229,6 @@ async def finalize_waiting_command(
         else:
             verification = await session.scalar(select(VerificationRun).where(
                 VerificationRun.fdr_id == workflow.fdr_id,
-                VerificationRun.idempotency_key.like(
-                    f'workflow:{workflow.id}:node:validate_fields:%'
-                ),
             ).order_by(VerificationRun.created_at.desc()).limit(1))
             fdr = await session.get(FDR, workflow.fdr_id)
             result = {

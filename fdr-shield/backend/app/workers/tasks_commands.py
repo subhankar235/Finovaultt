@@ -5,7 +5,8 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import or_, select
 from .celery_app import celery_app, run_async_task
 from app.core.database import SessionLocal
-from app.models.workflow import CommandExecution
+from app.core.enums import ExecutionState
+from app.models.workflow import CommandExecution, CommandWorkflowReference, WorkflowInstance
 from app.services.command_service import execute
 from app.services.outbox_service import enqueue
 from app.services.audit_service import record
@@ -26,6 +27,40 @@ async def _run(command_id: int):
         async with SessionLocal() as session:
             await execute(session, command_id)
             await session.commit()
+            command = await session.get(CommandExecution, command_id)
+            if command and command.status == 'running' and command.execution_stage == 'waiting_workflows':
+                from app.workers.tasks_workflow import _process_workflow
+                references = list((await session.scalars(
+                    select(CommandWorkflowReference).where(
+                        CommandWorkflowReference.command_id == command_id
+                    )
+                )).all())
+                terminal = {
+                    'completed',
+                    ExecutionState.FAILED.value,
+                    ExecutionState.BLOCKED.value,
+                    ExecutionState.CANCELLED.value,
+                    ExecutionState.WAITING_HUMAN.value,
+                    ExecutionState.WAITING_EVENT.value,
+                }
+                for reference in references:
+                    workflow = await session.get(
+                        WorkflowInstance, reference.workflow_instance_id
+                    )
+                    if workflow is None:
+                        continue
+                    for _ in range(20):
+                        await session.refresh(workflow)
+                        if workflow.execution_state in terminal:
+                            break
+                        await _process_workflow(workflow.id)
+                        await session.refresh(workflow)
+                        if workflow.execution_state in terminal:
+                            break
+                await session.commit()
+                if command.status == 'running' and command.execution_stage == 'waiting_workflows':
+                    await execute(session, command_id)
+                    await session.commit()
             command = await session.get(CommandExecution, command_id)
             logger.info('command_worker_finished', extra={
                 'command_id': command_id,
@@ -57,7 +92,6 @@ async def _recover_expired_commands():
             select(CommandExecution)
             .where(
                 CommandExecution.status == 'running',
-                CommandExecution.execution_stage != 'waiting_workflows',
                 or_(CommandExecution.worker_lease_until.is_(None),
                     CommandExecution.worker_lease_until <= now),
             )

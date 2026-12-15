@@ -31,6 +31,9 @@ class Settings(BaseSettings):
     s3_region: str = 'us-east-1'
     s3_bucket: str = 'fdr-documents'
     mock_bank_url: str = 'http://localhost:9100'
+    mock_bank_timeout_seconds: float = 20
+    mock_bank_retries: int = 6
+    mock_bank_retry_backoff_seconds: float = 2
     smtp_host: str = 'localhost'
     smtp_port: int = 1025
     telegram_bot_token: str = ''

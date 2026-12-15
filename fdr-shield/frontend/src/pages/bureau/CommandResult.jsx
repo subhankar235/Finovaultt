@@ -1,9 +1,8 @@
 ﻿import { Link, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
 import { client } from '../../api/client';
 import { ErrorState, LoadingState } from '../../components/common/PageStates';
+import AIResponseRenderer from '../../components/command/AIResponseRenderer';
 
 const taskLabels = {
   list_recent_fdrs: 'Retrieve recent FDR records',
@@ -130,11 +129,7 @@ export default function CommandResult() {
           </section>
         )}
 
-        {command.result_summary && (
-          <div className="prose prose-sm mt-4 max-w-none rounded bg-slate-50 p-4">
-            <ReactMarkdown remarkPlugins={[remarkGfm]}>{command.result_summary}</ReactMarkdown>
-          </div>
-        )}
+        {command.result_summary && <div className="mt-4 rounded-xl bg-slate-50 p-4"><AIResponseRenderer content={command.result_summary}/></div>}
 
         {answerSteps.length > 0 && (
           <div className="mt-4 space-y-4">
@@ -143,16 +138,11 @@ export default function CommandResult() {
                 <h2 className="text-sm font-semibold text-slate-800">
                   {step.step ? `Step ${step.step}: ` : ''}{taskLabel(step.tool)}
                 </h2>
-                {step.result?.answer && (
-                  <div className="prose prose-sm mt-2 max-w-none text-slate-900">
-                    <ReactMarkdown remarkPlugins={[remarkGfm]}>{step.result.answer}</ReactMarkdown>
-                  </div>
-                )}
+                {step.result?.answer && <AIResponseRenderer content={step.result.answer} className="mt-2"/>}
                 <StructuredToolResult step={step} />
+                {step.result?.data && <AIResponseRenderer data={step.result.data}/>}
                 {step.workflow_results?.length > 0 && (
-                  <pre className="mt-3 max-h-80 overflow-auto rounded bg-slate-50 p-3 text-xs">
-                    {JSON.stringify(step.workflow_results, null, 2)}
-                  </pre>
+                  <details className="mt-3 rounded-lg border bg-slate-50 p-3"><summary className="cursor-pointer text-sm font-medium">Workflow results</summary><AIResponseRenderer data={step.workflow_results}/></details>
                 )}
               </section>
             ))}

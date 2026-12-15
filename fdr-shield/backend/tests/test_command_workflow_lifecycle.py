@@ -152,6 +152,78 @@ def test_waiting_command_collects_saved_workflow_evidence_before_resume():
     asyncio.run(run())
 
 
+def test_recovery_reenqueues_running_waiting_workflow_command(monkeypatch):
+    async def run():
+        engine = create_async_engine(
+            'sqlite+aiosqlite:///:memory:',
+            poolclass=StaticPool,
+            connect_args={'check_same_thread': False},
+        )
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with factory() as session:
+            institution = Institution(
+                aicte_id='AICTE-WAIT-RECOVERY',
+                name='Waiting Recovery College',
+                state='Delhi',
+                head_name='Principal',
+                contact_email='waiting-recovery@example.test',
+                contact_phone='9000000099',
+                status='active',
+            )
+            session.add(institution)
+            await session.flush()
+            actor = User(
+                email='waiting-recovery-official@example.test',
+                full_name='Waiting Recovery Official',
+                password_hash='test',
+                role='aicte_official',
+                status='active',
+                is_active=True,
+            )
+            session.add(actor)
+            await session.flush()
+            command = CommandExecution(
+                user_id=actor.id,
+                raw_command='Recheck recent FDR',
+                idempotency_key='waiting-recovery-test',
+                interpreted_plan={'actions': [
+                    {'task_id': 'recheck', 'tool': 'recheck_document', 'args': {}},
+                ]},
+                status='running',
+                execution_stage='waiting_workflows',
+                steps=[{
+                    'step': 1,
+                    'task_id': 'recheck',
+                    'tool': 'recheck_document',
+                    'status': 'waiting',
+                }],
+                worker_lease_until=None,
+            )
+            session.add(command)
+            await session.commit()
+
+        monkeypatch.setattr(tasks_workflow, 'SessionLocal', factory)
+        from app.workers import tasks_commands
+        monkeypatch.setattr(tasks_commands, 'SessionLocal', factory)
+        result = await tasks_commands._recover_expired_commands()
+        assert result['expired_commands'] == 1
+
+        async with factory() as session:
+            wake = await session.scalar(select(OutboxEvent).where(
+                OutboxEvent.event_type == 'COMMAND_EXECUTE',
+                OutboxEvent.aggregate_id == str(command.id),
+            ))
+            assert wake is not None
+            assert wake.payload == {'command_id': command.id, 'recovery': True}
+
+        await engine.dispose()
+
+    asyncio.run(run())
+
+
 def test_recovery_requeues_stale_broker_accepted_wake_without_worker_start(monkeypatch):
     async def run():
         engine = create_async_engine(

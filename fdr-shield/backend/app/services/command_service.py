@@ -463,6 +463,31 @@ async def _interpret_text(text: str, conversation: list[dict] | None = None,
                           actor_role: str | None = None):
     """Ask a semantic planner to select from the live catalog; fail closed without one."""
     _validate_request_safety(text)
+    normalized = re.sub(r"\s+", " ", text.strip().casefold())
+    if re.search(r"\b(newest|most recent|latest|one recent)\b", normalized):
+        if re.search(r"\bverify|recheck|check|verification\b", normalized):
+            return {
+                'actions': [{
+                    'task_id': 'verify',
+                    'tool': 'recheck_document',
+                    'args': {'limit': 1},
+                    'depends_on_tasks': [],
+                }],
+                'unavailable_capabilities': [],
+                'confidence': 1.0,
+                'planner_latency_ms': 0,
+            }, 'deterministic-recent-verification'
+        return {
+            'actions': [{
+                'task_id': 'recent',
+                'tool': 'list_recent_fdrs',
+                'args': {'limit': 1},
+                'depends_on_tasks': [],
+            }],
+            'unavailable_capabilities': [],
+            'confidence': 1.0,
+            'planner_latency_ms': 0,
+        }, 'deterministic-recent-record'
     settings = get_settings()
     from app.services.llm_service import command_llm_providers, request_command_llm
     providers = command_llm_providers(settings)
@@ -1018,7 +1043,38 @@ async def execute(session: AsyncSession, command_id: int) -> None:
             command.worker_lease_until = None
             await session.commit()
             return
+        statuses = [step.get('status') for step in (command.steps or [])]
+        if statuses and all(status == 'succeeded' for status in statuses):
+            command.status = 'succeeded'
+            command.execution_stage = 'succeeded'
+            command.result_summary = (
+                'Automated workflow processing finished and collected durable workflow evidence. '
+                'This is not verification by a real bank or proof of authenticity.'
+            )
+        elif statuses and any(status == 'failed' for status in statuses):
+            command.status = 'failed'
+            command.execution_stage = 'failed'
+            command.result_summary = 'The operation finished but one or more linked workflows did not produce complete verification evidence.'
+        else:
+            command.status = 'partially_completed'
+            command.execution_stage = 'partially_completed'
+            command.result_summary = 'The operation completed only partially; inspect the workflow evidence and linked steps.'
+        command.worker_lease_until = None
+        await record(
+            session, actor.id, 'command', command.id,
+            'COMMAND_RESUMED_AFTER_WORKFLOWS', '',
+            {'status': ['running', command.status],
+             'execution_stage': ['waiting_workflows', command.execution_stage]},
+            actor_type='system',
+        )
         await session.commit()
+        await bus.broadcast(f"command:{command.id}", "command.progress", {
+            'status': command.status,
+            'steps': command.steps,
+            'result_summary': command.result_summary,
+            'updated_at': datetime.now(timezone.utc).isoformat(),
+        })
+        return
 
     plan = command.interpreted_plan or {}
     planned_actions = plan.get('actions') or [{

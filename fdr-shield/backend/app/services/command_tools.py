@@ -170,15 +170,15 @@ async def resolve_fdr_reference(session: AsyncSession, actor: User, reference: s
     if actor.role == Role.INSTITUTION.value:
         query = query.where(FDR.institution_id == actor.institution_id)
     literal_matches = list((await session.scalars(
-        query.where(FDR.fdr_number == reference.strip()).limit(2)
+        query.where(func.lower(func.trim(FDR.fdr_number)) == reference.strip().lower())
+        .order_by(FDR.id.desc())
     )).all())
     if len(literal_matches) == 1:
         return literal_matches[0]
     if len(literal_matches) > 1:
-        raise InvalidStateTransition(
-            'This exact FDR number is duplicated in the database. The record cannot be selected by number alone; '
-            'the duplicate records need to be distinguished and corrected.'
-        )
+        # A read-oriented resolver has no batch contract. Prefer the most recently
+        # created duplicate; verification mutations use the batch resolver above.
+        return literal_matches[0]
 
     normalized_reference = func.lower(
         func.replace(func.replace(FDR.fdr_number, '-', ''), '_', '')
@@ -734,9 +734,41 @@ async def preview_recheck_document(session: AsyncSession, actor: User, args: Rec
             raise InvalidStateTransition(
                 'Verification supports 1 to 100 explicitly identified or recently created FDRs per request.'
             )
-        selected_fdrs = [
-            await resolve_fdr_reference(session, actor, ref) for ref in refs
-        ]
+        selected_fdrs = []
+        for ref in refs:
+            query = select(FDR).where(
+                func.lower(func.trim(FDR.fdr_number)) == ref.strip().lower()
+            )
+            if actor.role == Role.INSTITUTION.value:
+                query = query.where(FDR.institution_id == actor.institution_id)
+            matches = list((await session.scalars(query)).all())
+            if not matches:
+                normalized = re.sub(r"[^a-z0-9]", "", ref.strip().casefold())
+                normalized_reference = func.lower(
+                    func.replace(
+                        func.replace(FDR.fdr_number, "-", ""),
+                        "_",
+                        "",
+                    )
+                )
+                normalized_query = select(FDR).where(
+                    func.replace(
+                        func.replace(normalized_reference, " ", ""),
+                        ".",
+                        "",
+                    ) == normalized
+                )
+                if actor.role == Role.INSTITUTION.value:
+                    normalized_query = normalized_query.where(
+                        FDR.institution_id == actor.institution_id
+                    )
+                matches = list((await session.scalars(normalized_query)).all())
+            if not matches:
+                raise NotFound('No authorized FDR matches that reference.')
+            else:
+                for match in matches:
+                    if match.id not in {item.id for item in selected_fdrs}:
+                        selected_fdrs.append(match)
     if not selected_fdrs:
         raise InvalidStateTransition('No FDR records matched the verification request.')
     selected_ids = [fdr.id for fdr in selected_fdrs]

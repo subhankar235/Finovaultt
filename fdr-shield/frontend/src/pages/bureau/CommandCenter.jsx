@@ -3,8 +3,8 @@ import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { client } from '../../api/client';
 import { useAuthStore } from '../../store/authStore';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
+import AIResponseRenderer from '../../components/command/AIResponseRenderer';
+import ExecutionGraph from '../../components/command/ExecutionGraph';
 
 const taskLabels = {
   list_recent_fdrs: 'Retrieve recent FDR records',
@@ -95,6 +95,7 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
   const [progress, setProgress] = useState(null);
   const [clockNow, setClockNow] = useState(Date.now());
   const [sseActive, setSseActive] = useState(false);
+  const [executionTab, setExecutionTab] = useState('plan');
   const qc = useQueryClient();
   const userId=useAuthStore(state=>state.user?.id);
   const [conversationId]=useState(()=>getConversationId(userId));
@@ -116,7 +117,8 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
     new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime()
   );
   const visibleHistoryItems = showAllHistory ? orderedHistoryItems : [];
-  const visibleChatMessages = showAllHistory ? chatMessages : chatMessages.slice(-1);
+  const conversationMessages = chatMessages.filter((message) => ['chat', 'pending', 'failed'].includes(message.mode));
+  const visibleChatMessages = showAllHistory ? conversationMessages : conversationMessages.slice(-1);
 
   useEffect(()=>{
     if(!history.data)return;
@@ -306,10 +308,10 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
     <section>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <p className="text-sm font-semibold uppercase tracking-wide text-indigo-700">
+          <p className="text-xs font-semibold uppercase tracking-[.14em] text-indigo-700">
             {portalLabel || (adminMode ? 'Super Admin · Read-only command subset' : 'AICTE Official · Natural-Language Command Center')}
           </p>
-          <h1 className="mb-2 mt-1 text-3xl font-bold">Command Center</h1>
+          <h1 className="mb-1 mt-1 text-3xl font-bold tracking-tight text-slate-950">Command Center</h1>
         </div>
         {progress?.queued && (
           <span className={`rounded-full px-3 py-1 text-xs font-semibold ${sseActive ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
@@ -318,20 +320,23 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
         )}
       </div>
 
-      <p className="mb-5 max-w-3xl text-slate-600">
+      <p className="mb-6 max-w-3xl text-sm text-slate-600">
         Ask in your own words about authorized FDR details, verification observations, discrepancies, or workflow status.
         Answers use records you are authorized to see; the assistant cannot certify that an FDR is genuine.
         Supported changes use allowlisted tools and require confirmation where appropriate.
       </p>
 
-      <form onSubmit={submit} className="rounded-xl border bg-white p-5">
-        <label className="block text-sm font-semibold">
+      <div className="cc-summary-grid mb-5">
+        {[['Execution history', historyItems.length, 'Saved commands'], ['In progress', historyItems.filter((item) => ['confirmed','running'].includes(item.status)).length, 'Queued or running'], ['Needs review', historyItems.filter((item) => ['failed','blocked','partially_completed'].includes(item.status)).length, 'Incomplete executions']].map(([label, value, hint]) => <article className="cc-summary-card" key={label}><span>{label}</span><strong>{value}</strong><small>{hint}</small></article>)}
+      </div>
+      <form onSubmit={submit} className="cc-composer mb-5 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
+        <label className="block text-sm font-semibold text-slate-800">
           Ask a question or describe an FDR task
           <textarea
             value={text}
             onChange={(e) => setText(e.target.value)}
-            className="mt-2 min-h-24 w-full rounded-lg border p-3"
-            placeholder="What are the recorded details and unresolved discrepancies for FDR-1024?"
+            className="mt-3 min-h-20 w-full resize-y rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-sm outline-none transition focus:border-indigo-400 focus:bg-white focus:ring-4 focus:ring-indigo-100"
+            placeholder="Ask about authorized FDR records, discrepancies, maturity, or describe an operation…"
             minLength={1}
             maxLength={2000}
             required
@@ -340,7 +345,7 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
         <div className="mt-3 flex flex-wrap gap-2">
           <button
             disabled={interpret.isPending}
-            className="rounded-lg bg-indigo-950 px-4 py-2 font-semibold text-white disabled:opacity-50"
+            className="rounded-lg bg-indigo-700 px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-indigo-800 disabled:opacity-50"
           >
             {interpret.isPending ? 'Thinking…' : 'Send'}
           </button>
@@ -357,9 +362,10 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
       {visibleChatMessages.length > 0 && (
         <section className="mt-5 space-y-3" aria-label="Assistant conversation" aria-live="polite">
           {visibleChatMessages.map((message, index) => (
-            <article key={`${index}-${message.question}`} className="rounded-xl border bg-white p-4">
-              <p className="text-sm font-semibold text-slate-700">You: {message.question}</p>
-              <p className="mt-2 whitespace-pre-wrap text-sm text-slate-900">Assistant: {message.reply||'Working…'}</p>
+            <article key={`${index}-${message.question}`} className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+              <p className="text-sm font-semibold text-slate-700">{message.question}</p>
+              {message.reply && <AIResponseRenderer content={`Assistant: ${message.reply}`} className="mt-3"/>}
+              {!message.reply && <p className="mt-3 text-sm text-slate-500">Preparing the authorized response…</p>}
             </article>
           ))}
         </section>
@@ -459,7 +465,7 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
       )}
 
       {progress && (
-        <article className="mt-5 rounded-xl border bg-white p-5" aria-live="polite">
+        <article className="cc-execution mt-5 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm" aria-live="polite">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="font-semibold text-slate-900">
@@ -570,6 +576,11 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
               ? elapsedSeconds * (total - done) / done : null;
             return (
               <>
+                <div className="mb-4 flex flex-wrap gap-2 border-b border-slate-100 pb-3">
+                  {[['plan','Execution plan'],['timeline','Timeline'],['logs','Execution events']].map(([key,label])=><button key={key} type="button" onClick={()=>setExecutionTab(key)} className={`rounded-lg px-3 py-2 text-xs font-semibold ${executionTab===key?'bg-indigo-50 text-indigo-800':'text-slate-500 hover:bg-slate-50'}`}>{label}</button>)}
+                </div>
+                {executionTab === 'plan' && <ExecutionGraph tasks={visibleTasks} plan={planSteps} commandStatus={progress.status}/>}
+                {executionTab === 'logs' && <ExecutionGraph tasks={visibleTasks} plan={planSteps} commandStatus={progress.status} logs/>}
                 <div className="mt-5" aria-label="Execution progress">
                   <div className="mb-1 flex justify-between text-sm">
                     <span className="font-medium">
@@ -646,11 +657,6 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
                             : task.status === 'cancelled' ? 'Cancelled'
                               : task.status === 'waiting' ? 'Waiting for workflow' : 'Pending'}</span>
                       </div>
-                      {task.error && (
-                        <p className="mt-2 rounded bg-red-50 p-2 text-xs text-red-800">
-                          {task.error}
-                        </p>
-                      )}
                       {task.execution_steps?.length > 0 && (
                         <ol className="mt-2 ml-4 list-decimal space-y-1 border-l-2 border-slate-200 pl-4 text-xs">
                           {task.execution_steps.map((substep) => (
@@ -694,9 +700,7 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
               ) : null;
               if (!answerSteps.length) {
                 return <div className="mt-3 rounded bg-slate-50 p-4">
-                  <div className="prose prose-sm max-w-none">
-                    <ReactMarkdown remarkPlugins={[remarkGfm]}>{progress.result_summary}</ReactMarkdown>
-                  </div>
+                  <AIResponseRenderer content={progress.result_summary}/>
                   {resultLink && <div className="mt-3">{resultLink}</div>}
                 </div>;
               }
@@ -709,10 +713,9 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
                           {step.step ? `Step ${step.step}: ` : ''}{taskLabel(step.tool)}
                         </h4>
                       )}
-                      <div className="prose prose-sm max-w-none text-slate-900">
-                        <ReactMarkdown remarkPlugins={[remarkGfm]}>{step.result.answer}</ReactMarkdown>
-                      </div>
+                      <AIResponseRenderer content={step.result.answer}/>
                       <StructuredToolResult step={step} />
+                      {step.result?.data && <AIResponseRenderer data={step.result.data}/>}
                     </section>
                   ))}
                   {resultLink && <div className="pt-1">{resultLink}</div>}
@@ -766,11 +769,11 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
                     })
                   )
               }}
-              className="w-full rounded-lg border bg-white p-3 text-left text-sm hover:border-indigo-400"
+              className="w-full rounded-xl border border-slate-200 bg-white p-4 text-left text-sm shadow-sm hover:border-indigo-300 hover:shadow"
             >
               <span className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-medium text-slate-900">{item.raw_command}</span>
-                <span className="text-xs uppercase text-slate-500">{item.status}</span>
+                <span className={`rounded-full px-2 py-1 text-xs font-semibold ${['succeeded'].includes(item.status)?'bg-emerald-50 text-emerald-700':['failed','blocked'].includes(item.status)?'bg-red-50 text-red-700':'bg-indigo-50 text-indigo-700'}`}>{item.status}</span>
               </span>
               <span className="mt-1 block text-xs text-slate-500">
                 {item.created_at ? new Date(item.created_at).toLocaleString() : 'Time not recorded'}
