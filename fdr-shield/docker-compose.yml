@@ -58,7 +58,7 @@ services:
     extra_hosts: ["host.docker.internal:host-gateway"]
   worker:
     build: ./backend
-    command: celery -A app.workers.celery_app worker -l info -Q celery
+    command: celery -A app.workers.celery_app worker -l info -Q celery -n celery-worker@%h --pool=prefork
     env_file:
       - path: ./backend/.env.example
         required: true
@@ -70,7 +70,7 @@ services:
     extra_hosts: ["host.docker.internal:host-gateway"]
   command-worker:
     build: ./backend
-    command: celery -A app.workers.celery_app worker -l info -Q commands --concurrency=${COMMAND_WORKER_CONCURRENCY:-2}
+    command: celery -A app.workers.celery_app worker -l info -Q commands -n commands-worker@%h --concurrency=${COMMAND_WORKER_CONCURRENCY:-2}
     env_file:
       - path: ./backend/.env.example
         required: true

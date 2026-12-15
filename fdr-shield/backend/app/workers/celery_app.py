@@ -9,7 +9,7 @@ from kombu import Exchange, Queue
 
 from app.core.config import get_settings
 settings=get_settings()
-celery_app = Celery('fdr_shield',broker=settings.redis_url,backend=settings.redis_url,include=['app.workers.tasks_verification','app.workers.tasks_maturity','app.workers.tasks_workflow','app.workers.tasks_commands','app.workers.tasks_audit','app.workers.tasks_ml'])
+celery_app = Celery('fdr_shield',broker=settings.redis_url,backend=settings.redis_url,include=['app.workers.tasks_verification','app.workers.tasks_maturity','app.workers.tasks_workflow','app.workers.tasks_commands','app.workers.tasks_audit','app.workers.tasks_ml','app.workers.tasks_schedules'])
 
 
 celery_app.conf.task_always_eager=settings.celery_task_always_eager
@@ -33,6 +33,10 @@ celery_app.conf.task_queues=(
 celery_app.conf.task_routes={
     'app.workers.tasks_workflow.process_workflow': {'queue': 'celery', 'routing_key': 'celery'},
     'app.workers.tasks_commands.process_command': {'queue': 'commands'},
+    'app.workers.tasks_schedules.process_scheduled_execution': {'queue': 'commands'},
+    'app.workers.tasks_schedules.dispatch_due_schedules': {'queue': 'celery', 'routing_key': 'celery'},
+    'app.workers.tasks_schedules.reconcile_scheduled_executions': {'queue': 'celery', 'routing_key': 'celery'},
+    'app.workers.tasks_schedules.dispatch_scheduled_emails': {'queue': 'celery', 'routing_key': 'celery'},
 }
 celery_app.conf.timezone=settings.rules_default_tz
 celery_app.conf.enable_utc=True
@@ -49,6 +53,9 @@ celery_app.conf.beat_schedule={
     'daily-maturity-scan':{'task':'app.workers.tasks_maturity.scan_maturities','schedule':crontab(hour=2,minute=0)},
     'dispatch-transactional-outbox':{'task':'app.workers.tasks_workflow.dispatch_outbox','schedule':5.0},
     'recover-expired-command-leases':{'task':'app.workers.tasks_commands.recover_expired_commands','schedule':15.0},
+    'dispatch-due-schedules':{'task':'app.workers.tasks_schedules.dispatch_due_schedules','schedule':5.0},
+    'reconcile-scheduled-executions':{'task':'app.workers.tasks_schedules.reconcile_scheduled_executions','schedule':5.0},
+    'dispatch-scheduled-email':{'task':'app.workers.tasks_schedules.dispatch_scheduled_emails','schedule':5.0},
     'recover-expired-workflow-leases':{'task':'app.workers.tasks_workflow.recover_expired_leases','schedule':30.0},
     'capture-operations-ml-snapshot':{'task':'app.workers.tasks_ml.capture_operations_snapshot','schedule':900.0},
     'reconcile-stale-internal-training-jobs':{'task':'app.workers.tasks_ml.reconcile_stale_training_jobs','schedule':300.0},

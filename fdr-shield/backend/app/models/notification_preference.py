@@ -17,6 +17,8 @@ class NotificationEmailPreference(Base):
     custom_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
     custom_email_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     verification_token_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    verification_replaced_token_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    verification_created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     verification_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc),

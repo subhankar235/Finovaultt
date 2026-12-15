@@ -1,7 +1,12 @@
 import axios from 'axios';
 import { useAuthStore } from '../store/authStore';
 
-const baseURL = import.meta.env.VITE_API_URL || '/api/v1';
+const configuredBaseURL = import.meta.env.VITE_API_URL;
+const productionBaseURL = 'https://sih26265-nidhitrack.onrender.com/api/v1';
+const baseURL = configuredBaseURL
+  || (typeof window !== 'undefined' && window.location.hostname !== 'localhost'
+    ? productionBaseURL
+    : '/api/v1');
 export const client = axios.create({ baseURL, withCredentials: true });
 const refreshClient = axios.create({ baseURL, withCredentials: true });
 let refreshInFlight = null;
@@ -35,7 +40,8 @@ function isAuthEndpoint(url = '') {
 }
 
 function isCsrfExemptEndpoint(url = '') {
-  return /\/auth\/(?:register(?:\/|$)|verify-email(?:\/|$)|accept-invite(?:\/|$)|forgot-password(?:\/|$)|reset-password(?:\/|$))/.test(url);
+  return /\/auth\/(?:register(?:\/|$)|verify-email(?:\/|$)|accept-invite(?:\/|$)|forgot-password(?:\/|$)|reset-password(?:\/|$))/.test(url)
+    || /\/notifications\/email-preference\/verify(?:\/|$)/.test(url);
 }
 
 function portalForPath(path) {

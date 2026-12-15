@@ -11,7 +11,7 @@ function AuthBootstrap({ children }) {
   const location = useLocation();
   useEffect(() => {
     const publicPath = new Set(['/','/login','/mfa','/institution/register','/official/register',
-      '/super-admin/setup','/verify-email','/accept-invite','/forgot-password','/reset-password','/unauthorized']);
+      '/super-admin/setup','/verify-email','/verify-notification-email','/accept-invite','/forgot-password','/reset-password','/unauthorized']);
     if (publicPath.has(location.pathname)) return;
     let active = true;
     getCsrf().then(() => getMe()).then((user) => { if (active) setUser(user); })

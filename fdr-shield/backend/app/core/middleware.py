@@ -31,7 +31,7 @@ class CSRFMiddleware(BaseHTTPMiddleware):
             path = request.url.path
             login_request = path.endswith(('/auth/login', '/auth/login/institution', '/auth/login/official', '/auth/login/admin'))
             public_auth = path.endswith(('/auth/register/institution', '/auth/register/official', '/auth/register/super-admin', '/auth/forgot-password', '/auth/reset-password',
-                '/auth/verify-email', '/auth/accept-invite'))
+                '/auth/verify-email', '/auth/accept-invite', '/notifications/email-preference/verify'))
             cookie_session = any(request.cookies.get(name) for name in ('access_token', 'refresh_token', 'mfa_token'))
             if login_request or (cookie_session and not public_auth):
                 cookie = request.cookies.get('csrf_token', '')

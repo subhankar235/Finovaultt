@@ -22,9 +22,25 @@ class NotFound(Exception): ...
 class InvalidStateTransition(Exception): ...
 
 
+class VerificationTokenError(Exception):
+    def __init__(self, code: str, message: str):
+        self.code = code
+        super().__init__(message)
+
+
 def register_exception_handlers(app: FastAPI) -> None:
     from fastapi.responses import JSONResponse
     from starlette import status
+
+    async def verification_token_handler(request, exc: VerificationTokenError):
+        return JSONResponse(status_code=409, content={'error': {
+            'code': exc.code,
+            'message': str(exc),
+            'details': {},
+            'request_id': getattr(request.state, 'request_id', None),
+        }})
+    app.add_exception_handler(VerificationTokenError, verification_token_handler)
+
     mapping={AuthError:401,RateLimitError:429,PermissionDenied:403,NotFound:404,InvalidStateTransition:409}
     for error, code in mapping.items():
         async def handler(request, exc, code=code, error=error):
