@@ -26,10 +26,34 @@ from app.core.enums import AuthorizationState, ExecutionState, LifecycleState, R
 from app.core.exceptions import InvalidStateTransition, NotFound, PermissionDenied
 from app.models import FDR, Institution, User
 from app.models.workflow import CommandExecution, ExceptionItem, OutboxEvent, WorkflowEvent, WorkflowInstance, WorkflowNodeExecution
-from app.schemas.workflow import CommandIntentModel
-from app.services.command_service import cancel, confirm, execute, interpret
+from app.services.command_service import _parse_llm_actions, cancel, confirm, execute, interpret
 from app.services.event_bus import get_event_bus
 from app.services.workflow_events import publish
+
+
+@pytest.fixture(autouse=True)
+def semantic_planner_fixture(monkeypatch):
+    """Model the provider contract without relying on a live/paid semantic API."""
+    async def planner(text, conversation=None, actor_role=None):
+        import re
+        value = text.casefold()
+        ref = re.search(r'\b(?:fdr[- ]?)?[\w-]*\d[\w-]*', text, re.I)
+        if 'escalate' in value:
+            actions = [{'task_id':'escalate','tool':'escalate_cases',
+                'args':{'filter_state':'correction_required'},'depends_on_tasks':[]}]
+        elif 'pause' in value:
+            actions = [{'task_id':'pause','tool':'pause_case',
+                'args':{'fdr_ref':ref.group(0) if ref else ''},'depends_on_tasks':[]}]
+        elif 'resume' in value:
+            actions = [{'task_id':'resume','tool':'resume_case',
+                'args':{'fdr_ref':ref.group(0) if ref else ''},'depends_on_tasks':[]}]
+        elif 'explain' in value:
+            actions = [{'task_id':'details','tool':'get_fdr_details',
+                'args':{'fdr_ref':ref.group(0) if ref else ''},'depends_on_tasks':[]}]
+        else:
+            raise InvalidStateTransition('No valid capability plan could be produced.')
+        return {'actions':actions,'confidence':.99,'unavailable_capabilities':[]},'test-semantic-planner'
+    monkeypatch.setattr('app.services.command_service._interpret_text', planner)
 
 
 async def _setup_test_db():
@@ -75,12 +99,12 @@ async def test_cross_institution_reference_rejected():
 @pytest.mark.asyncio
 async def test_model_returns_unknown_tool_rejected():
     """Test 2: If model or untrusted command specifies an unknown tool/intent -> rejected."""
-    # Strict validation in CommandIntentModel rejects unknown intents
-    with pytest.raises(ValueError, match=r'Input should be|Unsupported command intent'):
-        CommandIntentModel(intent='raw_sql_query', args={'query': 'SELECT * FROM users'}, confidence=0.9)
+    # Strict capability validation rejects names not present in the live registry.
+    with pytest.raises(ValueError, match=r'not an available registered tool'):
+        _parse_llm_actions('{"actions":[{"task_id":"bad","tool":"raw_sql_query","args":{"query":"SELECT * FROM users"},"depends_on_tasks":[]}]}', Role.AICTE_OFFICIAL.value)
 
-    with pytest.raises(ValueError, match=r'Input should be|Unsupported command intent'):
-        CommandIntentModel(intent='grant_admin_role', args={'user': 'attacker'}, confidence=0.9)
+    with pytest.raises(ValueError, match=r'not an available registered tool'):
+        _parse_llm_actions('{"actions":[{"task_id":"bad","tool":"grant_admin_role","args":{"user":"attacker"},"depends_on_tasks":[]}]}', Role.AICTE_OFFICIAL.value)
 
     engine, factory = await _setup_test_db()
     async with factory() as session:

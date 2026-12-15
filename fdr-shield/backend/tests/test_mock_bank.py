@@ -14,6 +14,20 @@ def test_demo_bank_verify_and_unknown_number():
     assert no.status_code==200 and no.json()['found'] is False
 
 
+def test_exact_project_fdr_is_present_in_sbi_demo_fixture():
+    client = TestClient(app)
+    response = client.post(
+        '/sbi/v1/fdr/verify',
+        json={
+            'fdr_number': '2024FD12345678',
+            'holder_name': 'MR. ROHIT MEHRA / MRS. NEHA MEHRA',
+        },
+    )
+    assert response.status_code == 200
+    assert response.json()['found'] is True
+    assert response.json()['amount'] == 1000000
+
+
 def test_hdfc_and_icici_sample_scans_have_matching_demo_records():
     client=TestClient(app)
     hdfc=client.post('/hdfc/v1/fdr/verify',json={
@@ -61,7 +75,7 @@ def test_icici_demo_record_is_supported_by_verification_service(monkeypatch):
             'maturity_date':'2026-04-05','holder_name':'MR. ARJUN VERMA / MRS. POOJA VERMA'}
 
     class Client:
-        def __init__(self, timeout): assert timeout==5
+        def __init__(self, timeout): assert timeout==20
         async def __aenter__(self): return self
         async def __aexit__(self, *args): pass
         async def post(self, url, json):
@@ -82,7 +96,7 @@ def test_supported_bank_no_match_is_distinguished_from_unsupported(monkeypatch):
         def json(self): return {'found':False}
 
     class Client:
-        def __init__(self, timeout): assert timeout==5
+        def __init__(self, timeout): assert timeout==20
         async def __aenter__(self): return self
         async def __aexit__(self, *args): pass
         async def post(self, url, json):
@@ -94,3 +108,60 @@ def test_supported_bank_no_match_is_distinguished_from_unsupported(monkeypatch):
     assert result.verification_status=='no_match'
     assert 'configured SBI demo fixtures' in result.verification_message
     assert 'does not indicate whether the real bank has the FDR' in result.verification_message
+
+
+def test_remote_no_match_is_not_overridden_by_exact_local_fixture(monkeypatch):
+    class Response:
+        status_code = 200
+        def raise_for_status(self):
+            pass
+        def json(self):
+            return {'found': False}
+
+    class Client:
+        def __init__(self, timeout):
+            assert timeout == 20
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            pass
+        async def post(self, url, json):
+            return Response()
+
+    monkeypatch.setattr(bank_service.httpx, 'AsyncClient', Client)
+    result = asyncio.run(verify_with_bank(
+        'State Bank of India',
+        '2024FD12345678',
+        'MR. ROHIT MEHRA / MRS. NEHA MEHRA',
+    ))
+    assert result.found is False
+    assert result.verification_status == 'no_match'
+
+
+def test_gateway_transport_failure_retries_before_local_fixture(monkeypatch):
+    attempts = {'count': 0}
+
+    class Client:
+        def __init__(self, timeout):
+            assert timeout == 20
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            pass
+        async def post(self, url, json):
+            attempts['count'] += 1
+            raise bank_service.httpx.ConnectError('render unavailable')
+
+    monkeypatch.setattr(bank_service.httpx, 'AsyncClient', Client)
+    async def no_sleep(_delay):
+        return None
+    monkeypatch.setattr(bank_service.asyncio, 'sleep', no_sleep)
+
+    result = asyncio.run(verify_with_bank(
+        'State Bank of India',
+        '2024FD12345678',
+        'MR. ROHIT MEHRA / MRS. NEHA MEHRA',
+    ))
+    assert attempts['count'] == 6
+    assert result.found is True
+    assert result.verification_status == 'matched'

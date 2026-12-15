@@ -110,6 +110,124 @@ describe('NidhiTrack UI smoke tests', () => {
     expect(screen.queryByRole('button', { name: /Previous request 1/ })).not.toBeInTheDocument();
   });
 
+  it('shows completed-step progress and an active indicator without claiming a false zero percent', async () => {
+    client.get.mockImplementation((url) => {
+      if (url === '/commands') return Promise.resolve({ data: [{
+        id: 9,
+        raw_command: 'Count records and list recent FDRs',
+        status: 'running',
+        mode: 'action',
+        created_at: new Date(Date.UTC(2026, 0, 9)).toISOString(),
+      }] });
+      if (url === '/commands/9') return Promise.resolve({ data: {
+        command_id: 9,
+        status: 'running',
+        queued: true,
+        execution: { claimed_at: new Date(Date.now() - 60_000).toISOString() },
+        steps: [
+          { step: 1, task_id: 'count', tool: 'count_fdrs', status: 'succeeded',
+            execution_steps: [
+              { step: 1, label: 'Check authorization and prerequisites', status: 'succeeded' },
+              { step: 2, label: 'Run count fdrs', status: 'succeeded' },
+              { step: 3, label: 'Validate and persist result', status: 'succeeded' },
+            ] },
+          { step: 2, task_id: 'recent', tool: 'list_recent_fdrs', status: 'running',
+            execution_steps: [
+              { step: 1, label: 'Check authorization and prerequisites', status: 'succeeded' },
+              { step: 2, label: 'Run list recent fdrs', status: 'running' },
+              { step: 3, label: 'Validate and persist result', status: 'pending' },
+            ] },
+        ],
+        current_step: 'Running step 2 of 2',
+      } });
+      return Promise.reject(new Error(`Unexpected GET ${url}`));
+    });
+    renderWithQueryClient(<MemoryRouter><CommandCenter/></MemoryRouter>);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Show previous results (1)' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Count records and list recent FDRs/ }));
+
+    expect(await screen.findByText('67% completed · 1 of 2 tasks · 4 of 6 steps')).toBeInTheDocument();
+    expect(screen.getByText(/Task 1: Count authorized FDR records/)).toBeInTheDocument();
+    expect(screen.getAllByText('Check authorization and prerequisites')).toHaveLength(4);
+    expect(screen.getByRole('progressbar', { name: 'Execution progress' })).toHaveAttribute('aria-valuenow', '67');
+    expect(screen.queryByText('0% completed')).not.toBeInTheDocument();
+    expect(screen.getByText(/^Est\..*left$/)).toBeInTheDocument();
+  });
+
+  it('shows an asynchronous FDR workflow as waiting rather than completed', async () => {
+    client.get.mockImplementation((url) => {
+      if (url === '/commands') return Promise.resolve({ data: [{
+        id: 72,
+        raw_command: 'Recheck one FDR',
+        status: 'running',
+        mode: 'action',
+      }] });
+      if (url === '/commands/72') return Promise.resolve({ data: {
+        id: 72,
+        status: 'running',
+        execution: { stage: 'waiting_workflows', claimed_at: new Date().toISOString() },
+        workflow_references: [{ task_id: 'recheck', workflow_id: 901, status: 'running' }],
+        steps: [{
+          step: 1,
+          task_id: 'recheck',
+          tool: 'recheck_document',
+          status: 'waiting',
+          execution_steps: [
+            { step: 1, label: 'Check authorization and prerequisites', status: 'succeeded' },
+            { step: 2, label: 'Run recheck document', status: 'succeeded' },
+            { step: 3, label: 'Validate and persist result', status: 'waiting' },
+          ],
+        }],
+      } });
+      return Promise.reject(new Error(`Unexpected GET ${url}`));
+    });
+    renderWithQueryClient(<MemoryRouter><CommandCenter/></MemoryRouter>);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Show previous results (1)' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Recheck one FDR/ }));
+
+    expect(await screen.findByText(/Waiting for background workflows · command is still in progress/)).toBeInTheDocument();
+    expect(screen.getByText('FDR workflow #901 · running')).toBeInTheDocument();
+    expect(screen.getAllByText('Waiting for workflow')).toHaveLength(2);
+    expect(screen.queryByText(/^Est\..*left$/)).not.toBeInTheDocument();
+    expect(screen.queryByText('100% completed')).not.toBeInTheDocument();
+  });
+
+  it('does not show stale planned substeps after a legacy worker reports task completion or failure', async () => {
+    const plannedPhases = [
+      { step: 1, label: 'Check authorization and prerequisites', status: 'pending' },
+      { step: 2, label: 'Run registered operation', status: 'pending' },
+      { step: 3, label: 'Validate and persist result', status: 'pending' },
+    ];
+    client.get.mockImplementation((url) => {
+      if (url === '/commands') return Promise.resolve({ data: [{
+        id: 41, raw_command: 'Review and verify one recent FDR', status: 'partially_completed',
+      }] });
+      if (url === '/commands/41') return Promise.resolve({ data: {
+        command_id: 41, status: 'partially_completed',
+        interpreted_plan: { steps: [
+          { step: 1, task_id: 'task-a', tool: 'list_recent_fdrs', execution_steps: plannedPhases },
+          { step: 2, task_id: 'task-b', tool: 'recheck_document', execution_steps: plannedPhases },
+        ] },
+        steps: [
+          { step: 1, task_id: 'task-a', tool: 'list_recent_fdrs', status: 'succeeded' },
+          { step: 2, task_id: 'task-b', tool: 'recheck_document', status: 'failed',
+            error: 'This operation could not be completed.' },
+        ],
+      } });
+      return Promise.reject(new Error(`Unexpected GET ${url}`));
+    });
+    renderWithQueryClient(<MemoryRouter><CommandCenter/></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Show previous results (1)' }));
+    fireEvent.click(screen.getByRole('button', { name: /Review and verify one recent FDR/ }));
+
+    expect(await screen.findByText('50% completed · 1 of 2 tasks · 1 of 2 steps')).toBeInTheDocument();
+    expect(screen.getAllByText('Task result (detailed phase status unavailable)').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText('This operation could not be completed.')).toBeInTheDocument();
+    expect(screen.queryByText('Check authorization and prerequisites')).not.toBeInTheDocument();
+  });
+
   it('disables a Command Center write confirmation once the command is queued', async () => {
     client.get.mockResolvedValue({ data: [] });
     client.post.mockImplementation((url) => url === '/commands/interpret'
@@ -137,9 +255,11 @@ describe('NidhiTrack UI smoke tests', () => {
       mode: 'action', command_id: 24, status: 'planned', plan_hash: 'multi-plan',
       interpreter: 'llm-structured-groq', requires_confirmation: true,
       plan: [
-        { step: 1, tool: 'find_fdrs', resolved_targets: [{ fdr_id: 5, fdr_number: 'FDR-5' }],
+        { step: 1, tool: 'find_fdrs', resolved_targets: [{ fdr_id: 5, fdr_number: 'FDR-5',
+          duplicate_reference: true, bank_name: 'SBI', amount: 1000, maturity_date: '2027-02-10' }],
           effect_summary: 'Find deposits maturing within 30 days.', requires_confirmation: false },
-        { step: 2, tool: 'prepare_reminders', resolved_targets: [{ fdr_id: 5, fdr_number: 'FDR-5' }],
+        { step: 2, tool: 'prepare_reminders', resolved_targets: [{ fdr_id: 5, fdr_number: 'FDR-5',
+          duplicate_reference: true, bank_name: 'SBI', amount: 1000, maturity_date: '2027-02-10' }],
           effect_summary: 'Prepare reminder drafts; no messages are sent.', requires_confirmation: true },
       ],
     } });
@@ -148,11 +268,12 @@ describe('NidhiTrack UI smoke tests', () => {
       target: { value: 'Find deposits maturing soon and prepare reminders' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
-    expect(await screen.findByText(/Step 1: Find FDRs matching the maturity criteria/)).toBeInTheDocument();
-    expect(screen.getByText(/Step 2: Prepare reminder drafts/)).toBeInTheDocument();
+    expect(await screen.findAllByText(/Task 1: Find FDRs matching the maturity criteria/)).toHaveLength(2);
+    expect(screen.getAllByText(/Task 2: Prepare reminder drafts/)).toHaveLength(2);
     expect(screen.queryByText(/Plan source:/)).not.toBeInTheDocument();
     expect(screen.getByText('Prepare reminder drafts; no messages are sent.')).toBeInTheDocument();
-    expect(screen.getAllByText('FDR-5', { exact: false })).toHaveLength(2);
+    expect(screen.getAllByText(/record #5/)).toHaveLength(1);
+    expect(screen.getByText(/duplicate FDR number; distinguish by record #/)).toBeInTheDocument();
   });
 
   it('renders grounded FDR answers without exposing internal provider details or raw JSON', async () => {
@@ -177,6 +298,68 @@ describe('NidhiTrack UI smoke tests', () => {
     expect(screen.queryByText(/LLM answer grounded/)).not.toBeInTheDocument();
     expect(screen.queryByText(/Show structured database result/)).not.toBeInTheDocument();
     expect(screen.queryByText(/"fdr_number"/)).not.toBeInTheDocument();
+  });
+
+  it('renders all successful task answers instead of hiding later steps', async () => {
+    client.get.mockImplementation((url) => {
+      if (url === '/commands') return Promise.resolve({ data: [{
+        id: 15, raw_command: 'Count records and list recent FDRs', status: 'succeeded',
+      }] });
+      if (url === '/commands/15') return Promise.resolve({ data: {
+        command_id: 15, status: 'succeeded',
+        result_summary: 'Step 1 count result.\\nStep 2 recent result.',
+        steps: [
+          { step: 1, task_id: 'count', tool: 'count_fdrs', status: 'succeeded',
+            result: { answer: 'There are 12 FDR records.' } },
+          { step: 2, task_id: 'recent', tool: 'list_recent_fdrs', status: 'succeeded',
+            result: { answer: 'Here are the 2 most recently created FDR records.' } },
+        ],
+      } });
+      return Promise.reject(new Error(`Unexpected GET ${url}`));
+    });
+    renderWithQueryClient(<MemoryRouter><CommandCenter/></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Show previous results (1)' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Count records and list recent FDRs/ }));
+
+    expect(await screen.findByText('There are 12 FDR records.')).toBeInTheDocument();
+    expect(screen.getByText('Here are the 2 most recently created FDR records.')).toBeInTheDocument();
+  });
+
+  it('renders actual structured FDR rows and honors grouping returned by the tool', async () => {
+    client.get.mockImplementation((url) => {
+      if (url === '/commands') return Promise.resolve({ data: [{
+        id: 19, raw_command: 'Find maturing FDRs grouped by institution', status: 'succeeded',
+      }] });
+      if (url === '/commands/19') return Promise.resolve({ data: {
+        command_id: 19, status: 'succeeded',
+        result_summary: 'Found one maturing FDR.',
+        steps: [{
+          step: 1, task_id: 'maturing', tool: 'find_fdrs', status: 'succeeded',
+          result: {
+            answer: 'Found one maturing FDR.',
+            data: {
+              found: 1, truncated: false,
+              grouped_by_institution: [{
+                institution: 'Actual College',
+                count: 1,
+                records: [{
+                  fdr_id: 73, fdr_number: 'FDR-REAL-73', bank_name: 'SBI',
+                  amount: 25000, maturity_date: '2027-02-01',
+                }],
+              }],
+            },
+          },
+        }],
+      } });
+      return Promise.reject(new Error(`Unexpected GET ${url}`));
+    });
+    renderWithQueryClient(<MemoryRouter><CommandCenter/></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Show previous results (1)' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Find maturing FDRs grouped by institution/ }));
+
+    expect(await screen.findByText(/Tool records · showing 1 of 1/)).toBeInTheDocument();
+    expect(screen.getByText(/Actual College · 1/)).toBeInTheDocument();
+    expect(screen.getByText('FDR-REAL-73').closest('li')).toHaveTextContent('Actual College');
   });
 
   it('accepts a supported upload and reports the selected file', () => {

@@ -32,8 +32,14 @@ function WorkflowNode({ data, selected }) {
 const nodeTypes = { workflow: WorkflowNode };
 
 const icons = {
+  get_fdr_context: '⌕',
+  retrieve_document: '⇩',
   extract_document: '▤',
   validate_fields: '✓',
+  detect_discrepancies: '≠',
+  verify_bank: '⌂',
+  evaluate_policy: '⚖',
+  persist_result: '▣',
   route_case: '◇',
 };
 
@@ -44,11 +50,10 @@ export function buildExecutionGraph(definition, executions, workflow, selectedNo
     if (!previous || attempt.id > previous.id) latestByKey.set(attempt.node_key, attempt);
   }
   const executorNodes = definition?.nodes || [];
-  const positions = {
-    extract_document: { x: 40, y: 170 },
-    validate_fields: { x: 365, y: 170 },
-    route_case: { x: 690, y: 170 },
-  };
+  const positions = Object.fromEntries(executorNodes.map((node, index) => [
+    node.key,
+    { x: 40 + (index % 4) * 280, y: 90 + Math.floor(index / 4) * 205 },
+  ]));
   const routeAttempt = latestByKey.get('route_case');
   const routedTo = routeAttempt?.output_ref?.route;
   const correctionSelected = routedTo === 'correction';
@@ -80,7 +85,8 @@ export function buildExecutionGraph(definition, executions, workflow, selectedNo
     nodes.push({
       id: outcome.id,
       type: 'workflow',
-      position: outcome.state === 'correction_required' ? { x: 525, y: 390 } : { x: 855, y: 390 },
+      position: outcome.state === 'correction_required'
+        ? { x: 180, y: 520 } : { x: 940, y: 520 },
       data: {
         key: outcome.state,
         label: outcome.label,

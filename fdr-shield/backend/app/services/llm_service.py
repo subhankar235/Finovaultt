@@ -138,8 +138,47 @@ def grounded_fallback(tool_name: str, tool_result: dict) -> str:
         )
 
     if tool_name == 'recheck_document':
+        workflow_results = tool_result.get('workflow_results') or []
+        if workflow_results:
+            evidence_count = sum(bool(item.get('verification')) for item in workflow_results)
+            discrepancy_count = sum(
+                len((item.get('verification') or {}).get('discrepancies') or [])
+                for item in workflow_results
+            )
+            records_with_discrepancies = sum(
+                bool((item.get('verification') or {}).get('discrepancies'))
+                for item in workflow_results
+            )
+            lines = [
+                f"Automated workflow processing finished for {len(workflow_results)} FDR record(s).",
+                f"Saved verification evidence: {evidence_count}; "
+                f"records with discrepancy entries: {records_with_discrepancies} "
+                f"({discrepancy_count} total entries).",
+            ]
+            for item in workflow_results[:20]:
+                verification = item.get('verification') or {}
+                bank = verification.get('bank_result') or {}
+                discrepancies = verification.get('discrepancies') or []
+                lines.append(
+                    f"- Record #{item.get('fdr_id', 'unknown')} "
+                    f"({item.get('fdr_number') or 'FDR number unavailable'}): "
+                    f"workflow {item.get('workflow_status')}; "
+                    f"demo-bank status {bank.get('verification_status') or bank.get('status') or 'not recorded'}; "
+                    f"{len(discrepancies)} discrepancy item(s) recorded."
+                )
+            if len(workflow_results) > 20:
+                lines.append(f"{len(workflow_results) - 20} additional record(s) are in the detailed results.")
+            lines.append(
+                "Bank results, when present, came from the configured demo gateway; "
+                "this is not verification by a real bank or proof of authenticity."
+            )
+            return '\n'.join(lines)[:4000]
         count = tool_result.get('rechecked_count', 0)
-        return f"Started document reprocessing for {count} FDR record(s). This is not bank verification."
+        return (
+            f"Started fresh OCR and validation processing for {count} FDR record(s). "
+            "The workflow may consult the configured demo bank gateway; no real bank was contacted, "
+            "and verification results are not complete yet."
+        )
 
     if tool_name == 'escalate_cases':
         return f"Escalated {tool_result.get('escalated_count', 0)} case(s) through the portal workflow."
@@ -156,8 +195,14 @@ def grounded_fallback(tool_name: str, tool_result: dict) -> str:
     if tool_name == 'list_recent_fdrs':
         records = tool_result.get('records') or []
         if not records:
+            if tool_result.get('truncated'):
+                return (
+                    f"Retrieved {len(records)} of {tool_result.get('total_count', 'unknown')} matching FDR records. "
+                    "The result is capped; narrow the request to inspect all matching records."
+                )
             return 'No FDR records were found in the data visible to your account.'
-        lines = [f"Here are the {len(records)} most recently created FDR record(s):"]
+        total = tool_result.get('total_count', len(records))
+        lines = [f"Retrieved {len(records)} of {total} matching FDR record(s), newest first:"]
         lines.extend(
             f"- {item.get('fdr_number', 'reference unavailable')}: "
             f"{item.get('bank_name', 'bank not recorded')}, "
@@ -167,6 +212,8 @@ def grounded_fallback(tool_name: str, tool_result: dict) -> str:
             f"({item.get('verification_level') or 'verification level not recorded'})."
             for item in records
         )
+        if tool_result.get('truncated'):
+            lines.append('The result is capped at 500 records; narrow the request to inspect all matching records.')
         return '\n'.join(lines)[:4000]
 
     if tool_name == 'find_fdrs':
@@ -174,6 +221,21 @@ def grounded_fallback(tool_name: str, tool_result: dict) -> str:
         found = tool_result.get('found', len(records))
         if not records:
             return 'No FDR records matched the requested maturity criteria.'
+        groups = tool_result.get('grouped_by_institution')
+        if groups is not None:
+            lines = [f'Found {found} matching FDR record(s), grouped by institution:']
+            for group in groups:
+                lines.append(f"- {group['institution']}: {group['count']} record(s)")
+                lines.extend(
+                    f"  - {item.get('fdr_number', 'FDR reference unavailable')}: "
+                    f"maturity {item.get('maturity_date', 'not recorded')}, "
+                    f"bank {item.get('bank_name', 'not recorded')}, "
+                    f"amount {item.get('amount', 'not recorded')}."
+                    for item in group.get('records', [])
+                )
+            if tool_result.get('truncated'):
+                lines.append('The result is capped at 200 records; narrow the maturity window to inspect all matching records.')
+            return '\n'.join(lines)[:4000]
         lines = [f'Found {found} matching FDR record(s); showing {len(records)}:']
         if tool_result.get('truncated'):
             lines.append('This result is capped at 200 records; refine the search to inspect a smaller subset.')

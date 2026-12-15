@@ -39,7 +39,7 @@ class WorkflowInstance(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     fdr_id: Mapped[int] = mapped_column(ForeignKey('fdrs.id'), nullable=False, index=True)
     institution_id: Mapped[int] = mapped_column(ForeignKey('institutions.id'), nullable=False, index=True)
-    workflow_version: Mapped[str] = mapped_column(String(80), default='fdr-case-v1')
+    workflow_version: Mapped[str] = mapped_column(String(80), default='fdr-case-v2')
     execution_version: Mapped[int] = mapped_column(Integer, default=1)
     lifecycle_state: Mapped[str] = mapped_column(String(40), nullable=False)
     execution_state: Mapped[str] = mapped_column(String(32), nullable=False, default='not_started')
@@ -236,7 +236,8 @@ class CommandExecution(Base):
     __tablename__ = 'command_executions'
     __table_args__ = (CheckConstraint("status IN ('planned','confirmed','scheduled','running','awaiting_approval','partially_completed','blocked','succeeded','failed','cancelled')", name='ck_command_status'),
         UniqueConstraint('idempotency_key',name='uq_command_idempotency'),
-        Index('ix_command_actor_created', 'user_id', 'created_at'))
+        Index('ix_command_actor_created', 'user_id', 'created_at'),
+        Index('ix_command_dispatch_recovery', 'status', 'queued_at', 'worker_lease_until'))
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey('users.id'), nullable=False)
     conversation_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
@@ -249,10 +250,84 @@ class CommandExecution(Base):
     confirmed_by: Mapped[int | None] = mapped_column(ForeignKey('users.id'), nullable=True)
     confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     status: Mapped[str] = mapped_column(String(32), default='planned')
+    execution_stage: Mapped[str] = mapped_column(String(32), nullable=False, default='planned')
+    queue_name: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    queued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    worker_identity: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    dispatch_recovery_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     worker_lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
     scheduled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    agent_thread_id: Mapped[str | None] = mapped_column(String(128), nullable=True, unique=True)
+    agent_checkpoint_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     steps: Mapped[list] = mapped_column(JSON, default=list)
     result_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+
+
+class CommandTaskExecution(Base):
+    """Durable per-task execution state belonging to one Command Center command."""
+    __tablename__ = 'command_task_executions'
+    __table_args__ = (
+        UniqueConstraint('command_id', 'task_id', name='uq_command_task_id'),
+        CheckConstraint(
+            "status IN ('pending','planning','running','waiting','requires_approval',"
+            "'succeeded','completed','partially_completed','failed','cancelled','blocked','skipped')",
+            name='ck_command_task_status',
+        ),
+        CheckConstraint("complexity IN ('low','medium','high')", name='ck_command_task_complexity'),
+        Index('ix_command_task_command_status', 'command_id', 'status'),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    command_id: Mapped[int] = mapped_column(
+        ForeignKey('command_executions.id', ondelete='CASCADE'), nullable=False,
+    )
+    task_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    assigned_agent: Mapped[str] = mapped_column(String(32), nullable=False, default='executor')
+    tool: Mapped[str] = mapped_column(String(100), nullable=False)
+    args: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    dependencies: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    required_tools: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    priority: Mapped[str] = mapped_column(String(16), nullable=False, default='normal')
+    complexity: Mapped[str] = mapped_column(
+        String(16), nullable=False, default='medium', server_default='medium',
+    )
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default='pending')
+    stage: Mapped[str] = mapped_column(String(64), nullable=False, default='pending')
+    tool_calls: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    result: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    retry_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    idempotency_key: Mapped[str] = mapped_column(String(160), nullable=False, unique=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+
+
+class CommandWorkflowReference(Base):
+    """Durable link from an AI command task to the FDR workflow it started."""
+    __tablename__ = 'command_workflow_references'
+    __table_args__ = (
+        UniqueConstraint('command_id', 'task_id', 'workflow_instance_id',
+                         name='uq_command_workflow_reference'),
+        Index('ix_command_workflow_status', 'command_id', 'current_status'),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    command_id: Mapped[int] = mapped_column(
+        ForeignKey('command_executions.id', ondelete='CASCADE'), nullable=False,
+    )
+    task_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    workflow_instance_id: Mapped[int] = mapped_column(
+        ForeignKey('workflow_instances.id'), nullable=False,
+    )
+    workflow_type: Mapped[str] = mapped_column(String(80), nullable=False)
+    external_reference: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    current_status: Mapped[str] = mapped_column(String(32), nullable=False, default='queued')
+    result_reference: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
 

@@ -146,7 +146,13 @@ approval_records(id PK, workflow_instance_id FK, fdr_id FK, request_type, decisi
 exception_items(id PK, workflow_instance_id FK, reason_code, priority, due_at?, status, evidence_refs JSON)
 correction_requests(id PK, workflow_instance_id FK, fdr_id FK, requested_by FK, reason, required_fields JSON, due_at?, status)
 automation_rules / automation_rule_versions (versioned policy JSON)
-command_executions(id PK, user_id FK, raw_command, interpreted_plan JSON?, authorization_result JSON?, status)
+command_executions(id PK, user_id FK, raw_command, interpreted_plan JSON?, authorization_result JSON?, status,
+                   agent_thread_id?, agent_checkpoint_id?)
+command_task_executions(id PK, command_id FK, task_id UQ-per-command, dependencies JSON, assigned_agent,
+                         status, stage, complexity, retry_count, idempotency_key UQ, tool_calls/results/errors JSON,
+                         started_at?, completed_at?)
+command_workflow_references(id PK, command_id FK, task_id, workflow_instance_id FK, workflow_type,
+                            external_reference?, current_status, result_reference JSON?)
 notification_delivery_attempts(id PK, notification_id FK, attempt_no, provider, status, provider_response?, error?)
 ml_model_versions / ml_demo_samples / ml_predictions / ml_operations_snapshots
 ```
@@ -192,7 +198,7 @@ Routers never touch the DB directly; services never import FastAPI `Request`; wo
 
 ### 2.4 Core algorithms
 
-**Workflow Control Room**: the executable definition is fixed, versioned `fdr-case-v1`: `extract_document → validate_fields → route_case`. The Control Room visualizes this definition with persisted node attempts and events; correction-required and official-review are business outcomes, not executable nodes. Retry, replay, pause, and resume use the existing workflow action services. Arbitrary definition editing and publishing are not supported by the current backend.
+**Workflow Control Room**: the executable definition is fixed, versioned `fdr-case-v2`: `get_fdr_context → retrieve_document → extract_document → validate_fields → detect_discrepancies → verify_bank → evaluate_policy → persist_result → route_case`. The eight verification-domain operations are individually persisted with node attempts, outputs, checkpoints, and audit events; routing remains a separate workflow control node. Correction-required and official-review are business outcomes, not executable nodes. In-flight `fdr-case-v1` workflows retain their original three-node execution path. Retry, replay, pause, and resume use the existing workflow action services. Arbitrary definition editing and publishing are not supported by the current backend.
 
 **Fraud compare (`fraud_service.compare_records`)**
 - Fields: `fdr_number`, `amount`, `maturity_date`, `bank_name`, `holder`.
@@ -228,7 +234,7 @@ Every service mutation calls `audit_service.record(session, user_id, entity, ent
 
 ### 2.4.2a Optional LLM agents and fallback
 - `COMMAND_LLM_ENABLED=false` by default. When enabled, configured providers are attempted sequentially in Groq -> Gemini OpenAI-compatible -> OpenRouter order. Configure `COMMAND_LLM_GROQ_API_KEY`, `COMMAND_LLM_GEMINI_API_KEY`, and `COMMAND_LLM_OPENROUTER_API_KEY`; model names, endpoint URLs and the per-provider timeout are configurable. Worst-case provider wait is three times that timeout. No Ollama or legacy single-endpoint setting is used for Command Center LLM calls; `OLLAMA_API_KEY` is reserved for OCR only.
-- HTTP/network errors, empty output, or invalid/low-confidence structured output advance to the next configured provider. If all fail, commands use the deterministic allowlist parser and assistant responses use their existing grounded/deterministic behavior; unsupported requests remain refused. Plans still pass server-side allowlists, RBAC, entity resolution, drift checks and confirmation. Provider calls use backend-only credentials and are not performed during startup.
+- HTTP/network errors, empty output, or invalid/low-confidence structured output advance to the next configured provider. If all fail, command planning fails closed without selecting or executing a tool; assistant responses use their existing grounded/deterministic behavior. Plans still pass server-side allowlists, RBAC, entity resolution, drift checks and confirmation. Provider calls use backend-only credentials and are not performed during startup.
 - Prompts/data are not logged. Frontend has no provider key; credentials stay in backend environment variables.
 - Command Center supports confirmed read-only relative follow-ups from 1 minute to 30 days. The scheduled `CommandExecution` is stored with its scheduled timestamp; the existing transactional outbox dispatches it when due, and Celery Beat recovers due tasks after worker/queue loss. Scheduled queries execute against current authorized data and save results to Command Center history. This does not send email/push notifications and cannot schedule mutations.
 

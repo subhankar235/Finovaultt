@@ -162,7 +162,7 @@ async def get_workflow(workflow_id: int, session: AsyncSession=Depends(get_sessi
     worker_busy=bool(lease_until and lease_until>datetime.now(timezone.utc))
     from app.workflows.definition import public_definition
     return {'id':instance.id,'fdr_id':instance.fdr_id,'institution_id':instance.institution_id,'is_synthetic':fdr_origin,
-        'definition':public_definition(),
+        'definition':public_definition(instance.workflow_version),
         'workflow_version':instance.workflow_version,'execution_version':instance.execution_version,
         'lifecycle_state':instance.lifecycle_state,'execution_state':instance.execution_state,
         'authorization_state':instance.authorization_state,'current_node':instance.current_node,

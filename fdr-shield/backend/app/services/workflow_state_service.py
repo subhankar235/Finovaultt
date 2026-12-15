@@ -11,6 +11,7 @@ from app.services.audit_service import record
 from app.services.workflow_events import publish
 from app.services.outbox_service import enqueue as enqueue_outbox
 from app.workflows.transitions import transition as workflow_transition
+from app.workflows.definition import WORKFLOW_VERSION
 
 
 LEGACY_STATUS_TO_LIFECYCLE = {
@@ -82,7 +83,7 @@ async def get_or_create_workflow(session: AsyncSession, fdr: FDR) -> WorkflowIns
         return instance
     lifecycle = LEGACY_STATUS_TO_LIFECYCLE.get(fdr.status, LifecycleState.SUBMITTED.value)
     instance = WorkflowInstance(fdr_id=fdr.id, institution_id=fdr.institution_id,
-        workflow_version='fdr-case-v1', execution_version=1, lifecycle_state=lifecycle,
+        workflow_version=WORKFLOW_VERSION, execution_version=1, lifecycle_state=lifecycle,
         execution_state=ExecutionState.NOT_STARTED.value,
         authorization_state=authorization_for_legacy_status(fdr.status))
     session.add(instance)
@@ -186,7 +187,7 @@ async def start_new_execution(session: AsyncSession, fdr: FDR, actor_id: int, re
         raise InvalidStateTransition('A workflow execution is already running for this FDR.')
     version = (latest.execution_version if latest else 0) + 1
     instance = WorkflowInstance(fdr_id=fdr.id, institution_id=fdr.institution_id,
-        workflow_version='fdr-case-v1', execution_version=version,
+        workflow_version=WORKFLOW_VERSION, execution_version=version,
         lifecycle_state=LifecycleState.EXTRACTION_PENDING.value,
         execution_state=ExecutionState.NOT_STARTED.value,
         authorization_state=AuthorizationState.NOT_REQUIRED.value,
@@ -231,7 +232,7 @@ async def replay_from_checkpoint(session: AsyncSession, workflow_id: int, checkp
     original = await session.get(WorkflowNodeExecution, checkpoint.node_execution_id) if checkpoint.node_execution_id else None
     if not original or original.node_key not in NODES:
         raise InvalidStateTransition('Checkpoint does not point to a replayable workflow node.')
-    downstream=downstream_nodes(original.node_key)
+    downstream=downstream_nodes(original.node_key, instance.workflow_version)
     classifications={node_key:NODES[node_key].side_effect_class for node_key in downstream}
     if any(value=='human_decision' for value in classifications.values()):
         raise InvalidStateTransition('REPLAY_NOT_ALLOWED: replay cannot cross a human-decision node.')

@@ -9,6 +9,9 @@ from .refund_request import RefundRequest
 from .auth_records import RefreshToken, OneTimeToken, LoginAttempt
 from .workflow import (WorkflowInstance, WorkflowNodeExecution, WorkflowEvent, WorkflowCheckpoint,
     OutboxEvent, ApprovalRecord, ExceptionItem, CorrectionRequest, AutomationRule,
-    AutomationRuleVersion, CommandExecution, NotificationDeliveryAttempt, VerificationRun)
+    AutomationRuleVersion, CommandExecution, CommandTaskExecution, CommandWorkflowReference,
+    NotificationDeliveryAttempt, VerificationRun)
 from .audit_log import AuditChainHead
 from .ml import MLModelVersion, MLDemoSample, MLPrediction, MLOperationsSnapshot, MLTrainingJob
+from .agent_memory import AgentPreference, AgentFeedback
+from .notification_preference import NotificationEmailPreference

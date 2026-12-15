@@ -7,7 +7,8 @@ Workflow wake messages are safe to republish because the workflow claim is locke
 and every node attempt is recorded transactionally.
 """
 from datetime import datetime, timedelta, timezone
-from sqlalchemy import select, func
+import logging
+from sqlalchemy import select, func, case
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -16,6 +17,7 @@ from app.models.workflow import NotificationDeliveryAttempt, OutboxEvent
 
 MAX_ATTEMPTS = 8
 DELIVERY_LEASE_SECONDS = 180
+logger = logging.getLogger(__name__)
 
 
 def now_utc(): return datetime.now(timezone.utc)
@@ -43,14 +45,26 @@ async def enqueue(session: AsyncSession, aggregate_id: str, event_type: str,
     return (await session.execute(stmt)).scalar_one_or_none() is not None
 
 
-async def _send_notification(payload: dict) -> bool:
+async def _send_notification(payload: dict) -> bool | dict:
     channel = payload['channel']
     recipient = payload['recipient']
     subject = payload['subject']
     body = payload['body']
     if channel == 'email':
-        from app.integrations.email_client import send_email
-        return await send_email(recipient, subject, body)
+        recipient_user_id = payload.get('recipient_user_id')
+        if recipient_user_id is not None:
+            from app.core.database import SessionLocal
+            from app.services.notification_email_preference_service import resolve_recipient
+            async with SessionLocal() as recipient_session:
+                recipient = await resolve_recipient(
+                    recipient_session, int(payload['recipient_user_id']),
+                )
+            if not recipient:
+                return False
+        from app.integrations.email_client import send_email_result
+        delivery = await send_email_result(recipient, subject, body)
+        delivery['recipient'] = recipient
+        return delivery
     if channel == 'telegram':
         from app.integrations.telegram_client import send_message
         return await send_message(recipient, subject + '\n' + body)
@@ -60,17 +74,24 @@ async def _send_notification(payload: dict) -> bool:
     raise ValueError(f'Unsupported notification channel: {channel}')
 
 
-async def dispatch_batch(session: AsyncSession, limit: int = 1) -> dict:
+async def dispatch_batch(session: AsyncSession, limit: int = 20) -> dict:
     """Claim due effects using SKIP LOCKED; deliver notifications through a lease."""
     now = now_utc()
     query = (select(OutboxEvent).where(
         ((OutboxEvent.status.in_(['pending','failed'])) & (OutboxEvent.next_attempt_at <= now)) |
         ((OutboxEvent.status == 'processing') & (OutboxEvent.locked_until <= now))
-    ).order_by(OutboxEvent.id).limit(limit).with_for_update(skip_locked=True))
-    # This invocation owns at most one lease because the notification provider
-    # boundary commits before sending; committing releases every selected row lock.
-    # Batch parallelism belongs in multiple dispatcher processes, not in one transaction.
-    rows = list((await session.scalars(query.limit(1))).all())
+    ).order_by(
+        case(
+            (OutboxEvent.event_type == 'COMMAND_EXECUTE', 0),
+            (OutboxEvent.event_type == 'WORKFLOW_WAKE', 1),
+            (OutboxEvent.event_type == 'DELIVER_NOTIFICATION', 2),
+            else_=3,
+        ),
+        OutboxEvent.id,
+    ).limit(limit).with_for_update(skip_locked=True))
+    # Notification sends commit a lease before crossing the provider boundary,
+    # releasing remaining row locks; stop the loop after owning one send lease.
+    rows = list((await session.scalars(query)).all())
     queued = sent = retried = dead = 0
     for row in rows:
         if row.status == 'processing':
@@ -87,18 +108,26 @@ async def dispatch_batch(session: AsyncSession, limit: int = 1) -> dict:
             row.locked_until = None; dead += 1
             continue
 
-        if row.event_type in {'WORKFLOW_WAKE','COMMAND_EXECUTE'}:
+        if row.event_type in {'WORKFLOW_WAKE','COMMAND_EXECUTE','COMMAND_RESUME'}:
             try:
                 if row.event_type == 'WORKFLOW_WAKE':
                     from app.workers.tasks_workflow import process_workflow
                     process_workflow.apply_async(args=[int(row.payload['workflow_instance_id'])],
                         task_id=f'outbox-{row.id}', headers={'outbox_id': row.id,
-                            'idempotency_key': row.idempotency_key})
+                            'idempotency_key': row.idempotency_key}, queue='celery')
                 else:
-                    from app.workers.tasks_workflow import process_command
+                    from app.workers.tasks_commands import process_command
                     process_command.apply_async(args=[int(row.payload['command_id'])],
                         task_id=f'outbox-{row.id}', headers={'outbox_id': row.id,
-                            'idempotency_key': row.idempotency_key})
+                            'idempotency_key': row.idempotency_key},
+                        queue='commands')
+                logger.info('outbox_execution_published', extra={
+                    'outbox_id': row.id,
+                    'aggregate_id': row.aggregate_id,
+                    'event_type': row.event_type,
+                    'queue_name': 'commands' if row.event_type in {'COMMAND_EXECUTE', 'COMMAND_RESUME'} else 'celery',
+                    'outbox_attempt': row.attempts + 1,
+                })
                 row.status = 'sent'; row.sent_at = now; row.last_error = None
                 row.attempts += 1; queued += 1
             except Exception as exc:
@@ -133,15 +162,26 @@ async def dispatch_batch(session: AsyncSession, limit: int = 1) -> dict:
         previous_attempt_no=int(await session.scalar(select(func.max(NotificationDeliveryAttempt.attempt_no)).where(
             NotificationDeliveryAttempt.notification_id==notification.id)) or 0)
         delivery_attempt_no=previous_attempt_no+1
+        from app.core.config import get_settings
+        provider = notification.channel
+        if notification.channel == 'email' and get_settings().email_provider == 'resend':
+            provider = 'resend'
         attempt = NotificationDeliveryAttempt(notification_id=notification.id,
             attempt_no=delivery_attempt_no, idempotency_key=f'{row.idempotency_key}:attempt:{delivery_attempt_no}',
-            provider=notification.channel, template_version=row.payload.get('template_version'),
+            provider=provider,
+            template_version=row.payload.get('template_version'),
             status='sending', scheduled_at=now)
         session.add(attempt)
         await session.commit()  # commit the send lease before crossing the provider boundary
+        delivery_result = None
         try:
-            accepted = await _send_notification(row.payload)
-            provider_error = None if accepted else 'Provider did not accept the notification.'
+            delivery_result = await _send_notification(row.payload)
+            if isinstance(delivery_result, dict):
+                accepted = bool(delivery_result.get('accepted'))
+                provider_error = delivery_result.get('error')
+            else:
+                accepted = bool(delivery_result)
+                provider_error = None if accepted else 'Provider did not accept the notification.'
         except Exception as exc:
             accepted = False; provider_error = f'{type(exc).__name__}: {exc}'[:2000]
         row_id = row.id
@@ -150,9 +190,17 @@ async def dispatch_batch(session: AsyncSession, limit: int = 1) -> dict:
             NotificationDeliveryAttempt.notification_id == int(row.payload['notification_id']),
             NotificationDeliveryAttempt.attempt_no == delivery_attempt_no))
         notification = await session.get(Notification, int(row.payload['notification_id']))
+        if isinstance(delivery_result, dict):
+            attempt.provider_response = {
+                key: delivery_result[key]
+                for key in ('message_id',) if delivery_result.get(key)
+            } or None
+            if delivery_result.get('recipient'):
+                notification.recipient = delivery_result['recipient']
         if accepted:
             attempt.status = 'sent'; attempt.sent_at = now_utc()
-            attempt.provider_response = {'accepted': True}
+            if not attempt.provider_response:
+                attempt.provider_response = {'accepted': True}
             notification.status = 'sent'; notification.sent_at = now_utc().replace(tzinfo=None)
             row.status = 'sent'; row.sent_at = now_utc(); row.locked_until = None; row.last_error = None
             sent += 1
@@ -161,10 +209,16 @@ async def dispatch_batch(session: AsyncSession, limit: int = 1) -> dict:
             notification.status = 'failed'
             row.last_error = provider_error
             row.locked_until = None
-            if row.attempts >= MAX_ATTEMPTS:
+            retryable = (
+                delivery_result.get('retryable', True)
+                if isinstance(delivery_result, dict) else True
+            )
+            if not retryable or row.attempts >= MAX_ATTEMPTS:
                 row.status = 'dead'; dead += 1
             else:
                 row.status = 'pending'
                 row.next_attempt_at = now_utc() + timedelta(seconds=min(2 ** row.attempts, 900)); retried += 1
+        # Commit at line 141 released FOR UPDATE row locks for any remaining rows.
+        break
     await session.flush()
     return {'claimed': len(rows), 'queued': queued, 'sent': sent, 'retried': retried, 'dead': dead}

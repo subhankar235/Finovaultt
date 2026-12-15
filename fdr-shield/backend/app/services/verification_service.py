@@ -50,7 +50,7 @@ async def get_report(session: AsyncSession, fdr_id: int, institution_id: int | N
         if include_review_assessment:
             validation_node = await session.scalar(select(WorkflowNodeExecution).where(
                 WorkflowNodeExecution.workflow_instance_id == workflow.id,
-                WorkflowNodeExecution.node_key == 'validate_fields',
+                WorkflowNodeExecution.node_key.in_(['evaluate_policy', 'validate_fields']),
                 WorkflowNodeExecution.status == 'succeeded').order_by(WorkflowNodeExecution.id.desc()).limit(1))
             raw_assessment = (validation_node.output_ref or {}).get('review_assessment') if validation_node else None
             if isinstance(raw_assessment, dict) and raw_assessment.get('assessment') not in (None, 'unavailable'):

@@ -31,8 +31,17 @@ class Settings(BaseSettings):
     s3_region: str = 'us-east-1'
     s3_bucket: str = 'fdr-documents'
     mock_bank_url: str = 'http://localhost:9100'
+    mock_bank_timeout_seconds: float = 20
+    mock_bank_retries: int = 6
+    mock_bank_retry_backoff_seconds: float = 2
     smtp_host: str = 'localhost'
     smtp_port: int = 1025
+    email_provider: str = 'smtp'
+    email_enabled: bool = False
+    resend_api_key: str = ''
+    email_from: str = 'onboarding@resend.dev'
+    email_from_name: str = 'NidhiTrack'
+    app_base_url: str = 'http://localhost:5173'
     telegram_bot_token: str = ''
     ocr_engine: str = 'disabled'
     ollama_base_url: str = ''
@@ -67,6 +76,7 @@ class Settings(BaseSettings):
     rate_limit_commands_per_minute: int = 20
     rate_limit_assistant_per_minute: int = 20
     rate_limit_ocr_per_minute: int = 10
+    command_read_concurrency: int = 3
     rules_default_tz: str = 'Asia/Kolkata'
     # Demo-only toggle: reports anomaly detection as available in ML governance.
     # Set ML_ANOMALY_DEMO=true for presentations; leave false (default) in real deployments.
@@ -74,6 +84,9 @@ class Settings(BaseSettings):
 
     @model_validator(mode='after')
     def validate_production_secrets(self):
+        self.email_provider = self.email_provider.strip().lower()
+        if self.email_provider not in {'smtp', 'resend'}:
+            raise ValueError('EMAIL_PROVIDER must be smtp or resend.')
         try: ZoneInfo(self.rules_default_tz)
         except ZoneInfoNotFoundError as exc: raise ValueError('RULES_DEFAULT_TZ must be a valid IANA timezone.') from exc
         secret = self.jwt_secret.strip()
@@ -87,6 +100,8 @@ class Settings(BaseSettings):
             raise ValueError('COOKIE_SECURE must be enabled when COOKIE_SAMESITE=none.')
         if self.access_token_minutes < 1 or self.refresh_token_days < 1:
             raise ValueError('ACCESS_TOKEN_MINUTES and REFRESH_TOKEN_DAYS must be positive.')
+        if not 1 <= self.command_read_concurrency <= 32:
+            raise ValueError('COMMAND_READ_CONCURRENCY must be between 1 and 32.')
         self.jwt_algorithm=self.jwt_algorithm.strip().upper()
         if self.jwt_algorithm not in {'HS256','HS384','HS512'}:
             raise ValueError('JWT_ALGORITHM must be one of HS256, HS384, or HS512.')

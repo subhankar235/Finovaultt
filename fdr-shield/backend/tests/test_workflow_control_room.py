@@ -56,6 +56,7 @@ def test_control_room_uses_cursor_pagination_and_reports_missing_workflows():
                 WorkflowInstance(
                     fdr_id=fdrs[0].id,
                     institution_id=institution.id,
+                    workflow_version='fdr-case-v2',
                     lifecycle_state='submitted',
                     execution_state='running',
                     authorization_state='pending',
@@ -63,6 +64,7 @@ def test_control_room_uses_cursor_pagination_and_reports_missing_workflows():
                 WorkflowInstance(
                     fdr_id=fdrs[1].id,
                     institution_id=institution.id,
+                    workflow_version='fdr-case-v2',
                     lifecycle_state='submitted',
                     execution_state='blocked',
                     authorization_state='pending',
@@ -95,7 +97,8 @@ def test_control_room_uses_cursor_pagination_and_reports_missing_workflows():
             assert second_page['has_more'] is False
             assert execution_detail['definition']['editable'] is False
             assert [node['key'] for node in execution_detail['definition']['nodes']]==[
-                'extract_document','validate_fields','route_case']
+                'get_fdr_context','retrieve_document','extract_document','validate_fields',
+                'detect_discrepancies','verify_bank','evaluate_policy','persist_result','route_case']
             assert execution_detail['worker_busy'] is False
             assert summary == {
                 'total_workflows': 2,

@@ -1,8 +1,8 @@
 """Alert history & manual send."""
 
-from fastapi import APIRouter, Depends, Header
+from fastapi import APIRouter, Depends, Header, Request
 from app.core.database import get_session
-from app.core.deps import get_current_user, require_roles, pagination, Pagination
+from app.core.deps import get_current_user, require_roles, pagination, Pagination, get_client_ip
 from app.services import notification_service, fdr_service
 from app.core.enums import AlertStage
 from fastapi import HTTPException
@@ -14,8 +14,56 @@ from app.models.workflow import NotificationDeliveryAttempt, OutboxEvent
 from app.core.enums import Role
 from app.services.audit_service import record
 from datetime import datetime, timezone
+from app.schemas.agent_memory import NotificationEmailPreferenceIn
+from app.services import notification_email_preference_service as email_preference_service
 
 router = APIRouter()
+
+
+@router.get('/email-preference')
+async def get_email_preference(session=Depends(get_session), user=Depends(get_current_user)):
+    return await email_preference_service.get_settings(session, user)
+
+
+@router.put('/email-preference')
+async def put_email_preference(
+    body: NotificationEmailPreferenceIn,
+    request: Request,
+    session=Depends(get_session),
+    user=Depends(get_current_user),
+):
+    from app.services.rate_limit_service import enforce_rate_limit
+    await enforce_rate_limit(
+        'notification-email-preference',
+        f'{user.id}:{get_client_ip(request)}',
+        5,
+        3600,
+    )
+    result, token = await email_preference_service.set_preference(
+        session, user, body.recipient_mode,
+        str(body.custom_email) if body.custom_email else None,
+        get_client_ip(request),
+    )
+    verification_email_sent = None
+    if token:
+        from app.integrations.email_client import send_custom_email_verification
+        verification_email_sent = await send_custom_email_verification(result['custom_email'], token)
+    return {
+        **result,
+        'verification_email_sent': verification_email_sent,
+        'message': (
+            'Verification email sent. Custom notifications stay disabled until verified.'
+            if token and verification_email_sent
+            else 'Email provider is unavailable or unconfigured; custom recipient is not active.'
+            if token else None
+        ),
+    }
+
+
+@router.get('/email-preference/verify')
+async def verify_email_preference_link(token: str, session=Depends(get_session)):
+    result = await email_preference_service.verify_token(session, token)
+    return {**result, 'message': 'Email address verified. Sign in to manage notification settings.'}
 
 
 @router.get("")
