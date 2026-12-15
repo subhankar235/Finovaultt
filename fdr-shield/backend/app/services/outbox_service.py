@@ -164,8 +164,6 @@ async def dispatch_batch(session: AsyncSession, limit: int = 20) -> dict:
         delivery_attempt_no=previous_attempt_no+1
         from app.core.config import get_settings
         provider = notification.channel
-        if notification.channel == 'email' and get_settings().email_provider == 'resend':
-            provider = 'resend'
         attempt = NotificationDeliveryAttempt(notification_id=notification.id,
             attempt_no=delivery_attempt_no, idempotency_key=f'{row.idempotency_key}:attempt:{delivery_attempt_no}',
             provider=provider,

@@ -1,9 +1,4 @@
 from datetime import datetime, timedelta, timezone
-import base64
-import hashlib
-import hmac
-import time
-from types import SimpleNamespace
 
 import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -55,25 +50,6 @@ def test_rrule_count_exhaustion_does_not_create_fake_occurrences():
         created_at=start,
     )
     assert calculate_next(schedule, start + timedelta(days=2)) is None
-
-
-def test_resend_webhook_requires_valid_fresh_signature():
-    from app.api.v1.schedules import _valid_resend_signature
-
-    secret = base64.b64encode(b'webhook-test-secret').decode()
-    body = b'{"type":"email.delivered","data":{"email_id":"email_123"}}'
-    timestamp = str(int(time.time()))
-    message_id = 'msg_test_1'
-    signed = f'{message_id}.{timestamp}.'.encode() + body
-    signature = base64.b64encode(
-        hmac.new(base64.b64decode(secret), signed, hashlib.sha256).digest(),
-    ).decode()
-    headers = SimpleNamespace(get=lambda key, default='': {
-        'svix-id': message_id, 'svix-timestamp': timestamp,
-        'svix-signature': f'v1,{signature}',
-    }.get(key, default))
-    assert _valid_resend_signature(f'whsec_{secret}', body, headers)
-    assert not _valid_resend_signature(f'whsec_{secret}', body + b'!', headers)
 
 
 @pytest.mark.asyncio

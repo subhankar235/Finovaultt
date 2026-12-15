@@ -1,16 +1,9 @@
-"""Authenticated ownership-scoped schedule management and Resend delivery webhooks."""
-import base64
-import hashlib
-import hmac
-import json
-import time
+"""Authenticated ownership-scoped schedule management."""
 
 from fastapi import APIRouter, Depends, Request
-from fastapi.responses import JSONResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import get_settings
 from app.core.database import get_session
 from app.core.deps import get_client_ip, get_current_user
 from app.core.exceptions import InvalidStateTransition, NotFound
@@ -121,73 +114,3 @@ async def schedule_executions(
         } if delivery else None)
         response.append(item)
     return response
-
-
-def _valid_resend_signature(secret: str, body: bytes, headers) -> bool:
-    message_id = headers.get('svix-id', '')
-    timestamp = headers.get('svix-timestamp', '')
-    signature_header = headers.get('svix-signature', '')
-    try:
-        timestamp_int = int(timestamp)
-        if abs(time.time() - timestamp_int) > 300:
-            return False
-        key = secret.removeprefix('whsec_')
-        key = key.strip()
-        key += '=' * (-len(key) % 4)
-        key_bytes = base64.b64decode(key)
-        signed = f'{message_id}.{timestamp}.'.encode() + body
-        expected = base64.b64encode(hmac.new(key_bytes, signed, hashlib.sha256).digest()).decode()
-    except Exception:
-        return False
-    return any(
-        hmac.compare_digest(signature, expected)
-        for item in signature_header.split()
-        for version, separator, signature in [item.partition(',')]
-        if separator and version == 'v1'
-    )
-
-
-@router.post('/webhooks/resend')
-async def resend_webhook(request: Request, session: AsyncSession = Depends(get_session)):
-    secret = get_settings().resend_webhook_secret
-    raw_body = await request.body()
-    if not secret or not _valid_resend_signature(secret, raw_body, request.headers):
-        return JSONResponse({'error': 'Invalid webhook signature.'}, status_code=401)
-    try:
-        event = json.loads(raw_body)
-        message_id = event.get('data', {}).get('email_id') or event.get('data', {}).get('id')
-        event_type = event.get('type')
-    except (ValueError, AttributeError):
-        return JSONResponse({'error': 'Invalid webhook payload.'}, status_code=400)
-    if not message_id:
-        return {'accepted': True, 'matched': False}
-    delivery = await session.scalar(select(ScheduledEmailDelivery).where(
-        ScheduledEmailDelivery.provider_message_id == message_id,
-    ).with_for_update())
-    if not delivery:
-        return {'accepted': True, 'matched': False}
-    before = delivery.status
-    event_to_status = {
-        'email.sent': 'sent',
-        'email.delivery_delayed': 'delayed',
-        'email.delivered': 'delivered',
-        'email.bounced': 'bounced',
-        'email.complained': 'complained',
-        'email.failed': 'failed',
-    }
-    status = event_to_status.get(event_type)
-    if status:
-        if delivery.status == status:
-            return {'accepted': True, 'matched': True, 'status': status}
-        delivery.status = status
-        if status == 'delivered':
-            from datetime import datetime, timezone
-            delivery.delivered_at = datetime.now(timezone.utc)
-        await record(
-            session, None, 'scheduled_email_delivery', delivery.id,
-            'RESEND_DELIVERY_EVENT', 'resend-webhook',
-            {'status': [before, status], 'provider_message_id': [message_id, message_id]},
-            actor_type='system',
-        )
-    await session.commit()
-    return {'accepted': True, 'matched': True, 'status': delivery.status}
