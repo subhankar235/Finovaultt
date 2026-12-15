@@ -1,11 +1,13 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
+from sqlalchemy import select
 
 from app.core.database import Base
 from app.models.user import User
+from app.models.notification_preference import NotificationEmailPreference
 from app.core.exceptions import VerificationTokenError
 from app.services.notification_email_preference_service import (
     inspect_token, resolve_recipient, set_preference, verify_token,
@@ -81,6 +83,45 @@ async def test_status_preview_does_not_consume_and_reissue_replaces_old_token():
                 'status': 'replaced', 'code': 'TOKEN_REPLACED',
             }
             assert await verify_token(session, new_token) == {'verified': True}
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_expired_and_invalid_tokens_have_distinct_results():
+    engine = create_async_engine(
+        'sqlite+aiosqlite:///:memory:', poolclass=StaticPool,
+        connect_args={'check_same_thread': False},
+    )
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    async with engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+    try:
+        async with factory() as session:
+            user = User(email='expiry@example.test', role='admin', status='active')
+            session.add(user)
+            await session.flush()
+            _, token = await set_preference(
+                session, user, 'custom', 'expiry.custom@example.test', '127.0.0.1',
+            )
+            preference = await session.scalar(
+                select(NotificationEmailPreference).where(
+                    NotificationEmailPreference.user_id == user.id
+                )
+            )
+            preference.verification_expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+            await session.commit()
+
+            assert await inspect_token(session, token) == {
+                'status': 'expired', 'code': 'TOKEN_EXPIRED',
+            }
+            with pytest.raises(VerificationTokenError) as expired_error:
+                await verify_token(session, token)
+            assert expired_error.value.code == 'TOKEN_EXPIRED'
+
+            assert await inspect_token(session, 'invalid-token-not-in-database') == {
+                'status': 'invalid', 'code': 'TOKEN_NOT_FOUND',
+            }
     finally:
         await engine.dispose()
 

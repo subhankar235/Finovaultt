@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { client } from '../../api/client';
 
@@ -7,6 +7,7 @@ export default function VerifyNotificationEmail() {
   const [message, setMessage] = useState('Review this verification link before confirming.');
   const [status, setStatus] = useState('checking');
   const [submitting, setSubmitting] = useState(false);
+  const confirmationInFlight = useRef(false);
   const token = searchParams.get('token');
   useEffect(() => {
     let live = true;
@@ -55,12 +56,13 @@ export default function VerifyNotificationEmail() {
   }, [token]);
 
   async function confirmVerification() {
-    if (!token || submitting) return;
+    if (!token || confirmationInFlight.current) return;
+    confirmationInFlight.current = true;
     setSubmitting(true);
     try {
       await client.post('/notifications/email-preference/verify', { token });
       setStatus('success');
-      setMessage('Email address verified. You can return to NidhiTrack.');
+      setMessage('Email Verified Successfully. You can return to NidhiTrack.');
     } catch (error) {
       setStatus('invalid');
       const code = error?.response?.data?.error?.code;
@@ -72,6 +74,7 @@ export default function VerifyNotificationEmail() {
       };
       setMessage(safeMessages[code] || error?.response?.data?.error?.message || 'Could not verify this email.');
     } finally {
+      confirmationInFlight.current = false;
       setSubmitting(false);
     }
   }

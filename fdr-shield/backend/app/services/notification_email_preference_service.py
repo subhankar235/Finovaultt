@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.exceptions import InvalidStateTransition, VerificationTokenError
 from app.core.config import get_settings as get_app_settings
@@ -81,10 +82,22 @@ async def set_preference(
         row.custom_email = custom
         row.custom_email_verified_at = None
         row.verification_token_hash = _hash_token(token)
-        row.verification_created_at = datetime.now(timezone.utc)
+        created_at = datetime.now(timezone.utc)
+        row.verification_created_at = created_at
         row.verification_expires_at = (
-            datetime.now(timezone.utc)
+            created_at
             + timedelta(minutes=get_app_settings().notification_email_verification_minutes)
+        )
+        logger.info(
+            'notification_email_verification_created',
+            extra={
+                'request_id': _request_id(),
+                'verification_record_id': row.id,
+                'user_id': row.user_id,
+                'token_fingerprint': row.verification_token_hash[:12],
+                'token_created_at': created_at.isoformat(),
+                'token_expiry_at': row.verification_expires_at.isoformat(),
+            },
         )
     row.recipient_mode = mode
     if mode == 'account':
@@ -101,7 +114,24 @@ async def set_preference(
         {'recipient': [before, {'mode': mode, 'custom_email': custom,
                                 'verification_required': bool(token)}]},
     )
-    await session.commit()
+    try:
+        await session.commit()
+    except SQLAlchemyError as exc:
+        await session.rollback()
+        logger.exception(
+            'notification_email_verification_database_error',
+            extra={
+                'request_id': _request_id(),
+                'verification_record_id': row.id,
+                'user_id': row.user_id,
+                'token_fingerprint': row.verification_token_hash[:12] if row.verification_token_hash else None,
+                'database_lookup_result': 'commit_failed',
+            },
+        )
+        raise VerificationTokenError(
+            'DATABASE_ERROR',
+            'Verification could not be saved. Please retry.',
+        ) from exc
     return await get_settings(session, user), token
 
 
@@ -153,16 +183,78 @@ async def inspect_token(session: AsyncSession, token: str) -> dict:
     """Read-only status lookup for the verification confirmation page."""
     token_hash = _hash_token(token)
     token_fingerprint = token_hash[:12]
-    row = await session.scalar(select(NotificationEmailPreference).where(
-        NotificationEmailPreference.verification_token_hash == token_hash,
-    ))
-    if row is None:
-        replaced = await session.scalar(select(NotificationEmailPreference).where(
-            NotificationEmailPreference.verification_replaced_token_hash == token_hash,
+    try:
+        row = await session.scalar(select(NotificationEmailPreference).where(
+            NotificationEmailPreference.verification_token_hash == token_hash,
         ))
+    except SQLAlchemyError as exc:
+        logger.exception(
+            'notification_email_verification_database_error',
+            extra={
+                'request_id': _request_id(),
+                'token_fingerprint': token_fingerprint,
+                'database_lookup_result': 'error',
+            },
+        )
+        raise VerificationTokenError(
+            'DATABASE_ERROR',
+            'Verification is temporarily unavailable. Please retry shortly.',
+        ) from exc
+    if row is None:
+        try:
+            replaced = await session.scalar(select(NotificationEmailPreference).where(
+                NotificationEmailPreference.verification_replaced_token_hash == token_hash,
+            ))
+        except SQLAlchemyError as exc:
+            raise VerificationTokenError(
+                'DATABASE_ERROR',
+                'Verification is temporarily unavailable. Please retry shortly.',
+            ) from exc
         if replaced is not None:
+            logger.warning(
+                'notification_email_verification_status_replaced',
+                extra={
+                    'request_id': _request_id(),
+                    'verification_record_id': replaced.id,
+                    'user_id': replaced.user_id,
+                    'token_fingerprint': token_fingerprint,
+                    'database_lookup_result': 'replaced',
+                },
+            )
             return {'status': 'replaced', 'code': 'TOKEN_REPLACED'}
+        logger.warning(
+            'notification_email_verification_status_not_found',
+            extra={
+                'request_id': _request_id(),
+                'token_fingerprint': token_fingerprint,
+                'database_lookup_result': 'not_found',
+            },
+        )
         return {'status': 'invalid', 'code': 'TOKEN_NOT_FOUND'}
+    if not secrets.compare_digest(row.verification_token_hash or '', token_hash):
+        logger.warning(
+            'notification_email_verification_hash_mismatch',
+            extra={
+                'request_id': _request_id(),
+                'verification_record_id': row.id,
+                'user_id': row.user_id,
+                'token_fingerprint': token_fingerprint,
+                'hash_comparison_result': 'mismatch',
+            },
+        )
+        return {'status': 'invalid', 'code': 'TOKEN_HASH_MISMATCH'}
+    if row.recipient_mode != 'custom' or not row.custom_email:
+        logger.warning(
+            'notification_email_verification_email_mismatch',
+            extra={
+                'request_id': _request_id(),
+                'verification_record_id': row.id,
+                'user_id': row.user_id,
+                'token_fingerprint': token_fingerprint,
+                'pending_email_match': False,
+            },
+        )
+        return {'status': 'invalid', 'code': 'EMAIL_MISMATCH'}
     if row.custom_email_verified_at:
         return {'status': 'already_used', 'code': 'TOKEN_ALREADY_USED'}
     expires_at = _as_utc(row.verification_expires_at)
@@ -187,17 +279,37 @@ async def verify_token(session: AsyncSession, token: str) -> dict:
     """Atomically inspect and consume an email-link bearer token."""
     token_hash = _hash_token(token)
     token_fingerprint = token_hash[:12]
-    row = await session.scalar(
-        select(NotificationEmailPreference)
-        .where(NotificationEmailPreference.verification_token_hash == token_hash)
-        .with_for_update()
-    )
-    if row is None:
-        replaced_row = await session.scalar(
-            select(NotificationEmailPreference).where(
-                NotificationEmailPreference.verification_replaced_token_hash == token_hash,
-            ).with_for_update()
+    try:
+        row = await session.scalar(
+            select(NotificationEmailPreference)
+            .where(NotificationEmailPreference.verification_token_hash == token_hash)
+            .with_for_update()
         )
+    except SQLAlchemyError as exc:
+        logger.exception(
+            'notification_email_verification_database_error',
+            extra={
+                'request_id': _request_id(),
+                'token_fingerprint': token_fingerprint,
+                'database_lookup_result': 'error',
+            },
+        )
+        raise VerificationTokenError(
+            'DATABASE_ERROR',
+            'Verification is temporarily unavailable. Please retry shortly.',
+        ) from exc
+    if row is None:
+        try:
+            replaced_row = await session.scalar(
+                select(NotificationEmailPreference).where(
+                    NotificationEmailPreference.verification_replaced_token_hash == token_hash,
+                ).with_for_update()
+            )
+        except SQLAlchemyError as exc:
+            raise VerificationTokenError(
+                'DATABASE_ERROR',
+                'Verification is temporarily unavailable. Please retry shortly.',
+            ) from exc
         if replaced_row is not None:
             logger.warning(
                 'notification_email_verification_replaced',
@@ -225,6 +337,36 @@ async def verify_token(session: AsyncSession, token: str) -> dict:
             'This verification link is invalid. Request a new one from email settings.',
         )
 
+    if not secrets.compare_digest(row.verification_token_hash or '', token_hash):
+        logger.warning(
+            'notification_email_verification_hash_mismatch',
+            extra={
+                'request_id': _request_id(),
+                'verification_record_id': row.id,
+                'user_id': row.user_id,
+                'token_fingerprint': token_fingerprint,
+                'hash_comparison_result': 'mismatch',
+            },
+        )
+        raise VerificationTokenError(
+            'TOKEN_HASH_MISMATCH',
+            'This verification link could not be matched. Request a new one.',
+        )
+    if row.recipient_mode != 'custom' or not row.custom_email:
+        logger.warning(
+            'notification_email_verification_email_mismatch',
+            extra={
+                'request_id': _request_id(),
+                'verification_record_id': row.id,
+                'user_id': row.user_id,
+                'token_fingerprint': token_fingerprint,
+                'pending_email_match': False,
+            },
+        )
+        raise VerificationTokenError(
+            'EMAIL_MISMATCH',
+            'The verification link no longer matches the pending email.',
+        )
     if row.custom_email_verified_at:
         logger.info(
             'notification_email_verification_already_used',
@@ -284,7 +426,24 @@ async def verify_token(session: AsyncSession, token: str) -> dict:
         'CUSTOM_NOTIFICATION_EMAIL_VERIFIED', '',
         {'custom_email_verified': [False, True]},
     )
-    await session.commit()
+    try:
+        await session.commit()
+    except SQLAlchemyError as exc:
+        await session.rollback()
+        logger.exception(
+            'notification_email_verification_database_error',
+            extra={
+                'request_id': _request_id(),
+                'verification_record_id': row.id,
+                'user_id': row.user_id,
+                'token_fingerprint': token_fingerprint,
+                'database_lookup_result': 'commit_failed',
+            },
+        )
+        raise VerificationTokenError(
+            'DATABASE_ERROR',
+            'Verification could not be saved. Please retry.',
+        ) from exc
     logger.info(
         'notification_email_verification_succeeded',
         extra={
