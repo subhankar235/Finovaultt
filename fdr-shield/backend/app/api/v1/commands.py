@@ -17,12 +17,83 @@ from app.core.enums import Role
 from app.models.workflow import CommandExecution
 from app.models.user import User
 from app.schemas.workflow import CommandCancelRequest, CommandConfirmRequest, CommandInterpretRequest
+from app.schemas.agent_memory import AgentFeedbackIn, AgentPreferenceIn
 from app.services import command_service
+from app.services import agent_memory_service
 from app.services.event_bus import get_event_bus
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
 COMMAND_ACTORS=require_roles(Role.INSTITUTION,Role.AICTE_OFFICIAL,Role.ADMIN)
+
+
+@router.get('/agent/preference')
+async def get_agent_preference(
+    session: AsyncSession = Depends(get_session),
+    user = Depends(COMMAND_ACTORS),
+):
+    row = await agent_memory_service.get_preference(session, user.id)
+    return {'preference_text': row.preference_text if row else None,
+            'updated_at': row.updated_at if row else None}
+
+
+@router.put('/agent/preference')
+async def put_agent_preference(
+    body: AgentPreferenceIn,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+    user = Depends(COMMAND_ACTORS),
+):
+    row = await agent_memory_service.save_preference(
+        session, user.id, body.preference_text, get_client_ip(request),
+    )
+    return {'preference_text': row.preference_text, 'updated_at': row.updated_at}
+
+
+@router.delete('/agent/preference', status_code=204)
+async def remove_agent_preference(
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+    user = Depends(COMMAND_ACTORS),
+):
+    await agent_memory_service.delete_preference(session, user.id, get_client_ip(request))
+
+
+@router.post('/agent/feedback', status_code=201)
+async def submit_agent_feedback(
+    body: AgentFeedbackIn,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+    user = Depends(COMMAND_ACTORS),
+):
+    # Command ownership is checked in the service; cross-user feedback is rejected.
+    row = await agent_memory_service.add_feedback(
+        session, user.id, body.command_id, body.rating, body.comment, get_client_ip(request),
+    )
+    return {'id': row.id, 'command_id': row.command_id, 'rating': row.rating,
+            'comment': row.comment, 'created_at': row.created_at}
+
+
+@router.get('/agent/feedback')
+async def get_agent_feedback(
+    session: AsyncSession = Depends(get_session),
+    user = Depends(COMMAND_ACTORS),
+):
+    rows = await agent_memory_service.list_feedback(session, user.id)
+    return [{'id': row.id, 'command_id': row.command_id, 'rating': row.rating,
+             'comment': row.comment, 'created_at': row.created_at} for row in rows]
+
+
+@router.delete('/agent/feedback/{feedback_id}', status_code=204)
+async def remove_agent_feedback(
+    feedback_id: int,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+    user = Depends(COMMAND_ACTORS),
+):
+    await agent_memory_service.delete_feedback(
+        session, user.id, feedback_id, get_client_ip(request),
+    )
 
 
 async def _workflow_references(session: AsyncSession, command_id: int) -> list[dict]:

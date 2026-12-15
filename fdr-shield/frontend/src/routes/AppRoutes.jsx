@@ -7,6 +7,7 @@ import AdminInstitutions from '../pages/admin/AdminInstitutions';
 import AdminDeliveryMonitor from '../pages/admin/AdminDeliveryMonitor';
 import PublicLandingPage from '../pages/PublicLandingPage';
 import BrandHeader from '../components/layout/BrandHeader';
+import VerifyNotificationEmail from '../pages/auth/VerifyNotificationEmail';
 
 const Login = lazy(() => import('../pages/auth/Login')),
   Mfa = lazy(() => import('../pages/auth/MfaVerify')),
@@ -64,6 +65,7 @@ export default function AppRoutes() {
     <Route path="/login" element={<Login/>}/>
     <Route path="/institution/login" element={<Navigate to="/login?portal=institution" replace/>}/><Route path="/official/login" element={<Navigate to="/login?portal=official" replace/>}/><Route path="/admin/login" element={<Navigate to="/login?portal=admin" replace/>}/>
     <Route path="/super-admin/setup" element={<SuperAdminSetup/>}/>
+    <Route path="/verify-notification-email" element={<VerifyNotificationEmail/>}/>
     <Route path="/institution/register" element={<InstitutionRegister/>}/><Route path="/official/register" element={<OfficialRegister/>}/><Route path="/verify-email" element={<VerifyEmailPage/>}/><Route path="/accept-invite" element={<AcceptInvitePage/>}/><Route path="/forgot-password" element={<ForgotPasswordPage/>}/><Route path="/reset-password" element={<ResetPasswordPage/>}/><Route path="/account/change-password" element={<RoleGuard roles={['institution','aicte_official','admin']}><ChangePasswordPage/></RoleGuard>}/><Route path="/unauthorized" element={<main className="min-h-screen bg-slate-50"><BrandHeader rightSlot={<Link to="/login" className="rounded-lg px-3 py-2 text-sm font-semibold text-[#273544] hover:bg-[#F1F5FA]">Sign in</Link>}/><section className="mx-auto max-w-6xl px-5 py-12 sm:px-8"><h1 className="text-2xl font-bold">Access denied</h1><p className="mt-2">Your account is not permitted to open this page.</p></section></main>}/>
     <Route path="/mfa" element={<Mfa/>}/>
     <Route path="/institution/*" element={<InstitutionRoutes/>}/><Route path="/official/*" element={<OfficialRoutes/>}/><Route path="/admin/*" element={<AdminRoutes/>}/><Route path="/bureau/*" element={<LegacyBureauRoutes/>}/>

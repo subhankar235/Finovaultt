@@ -45,14 +45,26 @@ async def enqueue(session: AsyncSession, aggregate_id: str, event_type: str,
     return (await session.execute(stmt)).scalar_one_or_none() is not None
 
 
-async def _send_notification(payload: dict) -> bool:
+async def _send_notification(payload: dict) -> bool | dict:
     channel = payload['channel']
     recipient = payload['recipient']
     subject = payload['subject']
     body = payload['body']
     if channel == 'email':
-        from app.integrations.email_client import send_email
-        return await send_email(recipient, subject, body)
+        recipient_user_id = payload.get('recipient_user_id')
+        if recipient_user_id is not None:
+            from app.core.database import SessionLocal
+            from app.services.notification_email_preference_service import resolve_recipient
+            async with SessionLocal() as recipient_session:
+                recipient = await resolve_recipient(
+                    recipient_session, int(payload['recipient_user_id']),
+                )
+            if not recipient:
+                return False
+        from app.integrations.email_client import send_email_result
+        delivery = await send_email_result(recipient, subject, body)
+        delivery['recipient'] = recipient
+        return delivery
     if channel == 'telegram':
         from app.integrations.telegram_client import send_message
         return await send_message(recipient, subject + '\n' + body)
@@ -150,15 +162,26 @@ async def dispatch_batch(session: AsyncSession, limit: int = 20) -> dict:
         previous_attempt_no=int(await session.scalar(select(func.max(NotificationDeliveryAttempt.attempt_no)).where(
             NotificationDeliveryAttempt.notification_id==notification.id)) or 0)
         delivery_attempt_no=previous_attempt_no+1
+        from app.core.config import get_settings
+        provider = notification.channel
+        if notification.channel == 'email' and get_settings().email_provider == 'resend':
+            provider = 'resend'
         attempt = NotificationDeliveryAttempt(notification_id=notification.id,
             attempt_no=delivery_attempt_no, idempotency_key=f'{row.idempotency_key}:attempt:{delivery_attempt_no}',
-            provider=notification.channel, template_version=row.payload.get('template_version'),
+            provider=provider,
+            template_version=row.payload.get('template_version'),
             status='sending', scheduled_at=now)
         session.add(attempt)
         await session.commit()  # commit the send lease before crossing the provider boundary
+        delivery_result = None
         try:
-            accepted = await _send_notification(row.payload)
-            provider_error = None if accepted else 'Provider did not accept the notification.'
+            delivery_result = await _send_notification(row.payload)
+            if isinstance(delivery_result, dict):
+                accepted = bool(delivery_result.get('accepted'))
+                provider_error = delivery_result.get('error')
+            else:
+                accepted = bool(delivery_result)
+                provider_error = None if accepted else 'Provider did not accept the notification.'
         except Exception as exc:
             accepted = False; provider_error = f'{type(exc).__name__}: {exc}'[:2000]
         row_id = row.id
@@ -167,9 +190,17 @@ async def dispatch_batch(session: AsyncSession, limit: int = 20) -> dict:
             NotificationDeliveryAttempt.notification_id == int(row.payload['notification_id']),
             NotificationDeliveryAttempt.attempt_no == delivery_attempt_no))
         notification = await session.get(Notification, int(row.payload['notification_id']))
+        if isinstance(delivery_result, dict):
+            attempt.provider_response = {
+                key: delivery_result[key]
+                for key in ('message_id',) if delivery_result.get(key)
+            } or None
+            if delivery_result.get('recipient'):
+                notification.recipient = delivery_result['recipient']
         if accepted:
             attempt.status = 'sent'; attempt.sent_at = now_utc()
-            attempt.provider_response = {'accepted': True}
+            if not attempt.provider_response:
+                attempt.provider_response = {'accepted': True}
             notification.status = 'sent'; notification.sent_at = now_utc().replace(tzinfo=None)
             row.status = 'sent'; row.sent_at = now_utc(); row.locked_until = None; row.last_error = None
             sent += 1
@@ -178,7 +209,11 @@ async def dispatch_batch(session: AsyncSession, limit: int = 20) -> dict:
             notification.status = 'failed'
             row.last_error = provider_error
             row.locked_until = None
-            if row.attempts >= MAX_ATTEMPTS:
+            retryable = (
+                delivery_result.get('retryable', True)
+                if isinstance(delivery_result, dict) else True
+            )
+            if not retryable or row.attempts >= MAX_ATTEMPTS:
                 row.status = 'dead'; dead += 1
             else:
                 row.status = 'pending'

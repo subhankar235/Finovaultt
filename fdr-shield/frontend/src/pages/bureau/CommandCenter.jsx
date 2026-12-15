@@ -5,6 +5,8 @@ import { client } from '../../api/client';
 import { useAuthStore } from '../../store/authStore';
 import AIResponseRenderer from '../../components/command/AIResponseRenderer';
 import ExecutionGraph from '../../components/command/ExecutionGraph';
+import AgentMemoryPanel from '../../components/command/AgentMemoryPanel';
+import EmailNotificationSettings from '../../components/notifications/EmailNotificationSettings';
 
 const taskLabels = {
   list_recent_fdrs: 'Retrieve recent FDR records',
@@ -358,6 +360,9 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
           </p>
         )}
       </form>
+
+      <AgentMemoryPanel commandId={progress?.command_id} />
+      <EmailNotificationSettings />
 
       {visibleChatMessages.length > 0 && (
         <section className="mt-5 space-y-3" aria-label="Assistant conversation" aria-live="polite">

@@ -13,3 +13,5 @@ from .workflow import (WorkflowInstance, WorkflowNodeExecution, WorkflowEvent, W
     NotificationDeliveryAttempt, VerificationRun)
 from .audit_log import AuditChainHead
 from .ml import MLModelVersion, MLDemoSample, MLPrediction, MLOperationsSnapshot, MLTrainingJob
+from .agent_memory import AgentPreference, AgentFeedback
+from .notification_preference import NotificationEmailPreference
