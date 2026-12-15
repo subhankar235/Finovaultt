@@ -346,7 +346,7 @@ async def _enqueue_email_delivery(
         f'<p>Scheduled for: {escape(execution.scheduled_for.isoformat())}</p>'
         f'<p><a href="{escape(result_url, quote=True)}">Sign in to view Command Center history</a></p>'
     )
-    provider = settings.email_provider if settings.email_provider == 'resend' else 'smtp'
+    provider = 'smtp'
     delivery = ScheduledEmailDelivery(
         scheduled_execution_id=execution.id, user_id=schedule.user_id,
         notification_type='execution_terminal', recipient=recipient, provider=provider,

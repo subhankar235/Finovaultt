@@ -141,7 +141,7 @@ def test_password_reset_is_single_use_invalidates_sessions_and_does_not_reactiva
         factory = async_sessionmaker(engine,expire_on_commit=False)
         async with engine.begin() as conn: await conn.run_sync(Base.metadata.create_all)
         emails=[]
-        async def capture_email(to,subject,html): emails.append((to,subject,html)); return True
+        def capture_email(to,subject,html): emails.append((to,subject,html)); return True
         monkeypatch.setattr(auth_service,'send_email',capture_email)
         async with factory() as session:
             active=User(email='reset-user@example.test',full_name='Reset User',
@@ -467,7 +467,7 @@ def test_lockout_and_institution_email_approval_lifecycle(monkeypatch):
         factory = async_sessionmaker(engine, expire_on_commit=False)
         async with engine.begin() as conn: await conn.run_sync(Base.metadata.create_all)
         mail = []
-        async def capture_email(to, subject, html):
+        def capture_email(to, subject, html):
             mail.append((to, subject, html)); return True
         monkeypatch.setattr(auth_service, 'send_email', capture_email)
         monkeypatch.setattr(user_admin_service, 'send_email', capture_email)
@@ -520,7 +520,7 @@ def test_registrations_skip_email_verification_and_require_the_correct_approver(
             await conn.run_sync(Base.metadata.create_all)
         emails = []
 
-        async def capture_email(to, subject, html):
+        def capture_email(to, subject, html):
             emails.append((to, subject, html))
             return True
 

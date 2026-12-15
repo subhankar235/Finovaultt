@@ -127,61 +127,46 @@ async def test_expired_and_invalid_tokens_have_distinct_results():
 
 
 @pytest.mark.asyncio
-async def test_resend_provider_fails_closed_without_credentials(monkeypatch):
+async def test_smtp_provider_fails_closed_without_credentials(monkeypatch):
     from app.core.config import get_settings
     from app.integrations.email_client import send_email
 
-    monkeypatch.setenv('EMAIL_PROVIDER', 'resend')
+    monkeypatch.setenv('EMAIL_PROVIDER', 'smtp')
     monkeypatch.setenv('EMAIL_ENABLED', 'true')
-    monkeypatch.setenv('RESEND_API_KEY', '')
+    monkeypatch.setenv('SMTP_USER', '')
+    monkeypatch.setenv('SMTP_PASS', '')
+    monkeypatch.setenv('EMAIL_FROM', '')
     get_settings.cache_clear()
     try:
-        assert await send_email('user@example.test', 'Subject', '<p>Body</p>') is False
+        assert send_email('user@example.test', 'Subject', '<p>Body</p>') is False
     finally:
         get_settings.cache_clear()
 
 
 @pytest.mark.asyncio
-async def test_resend_payload_uses_the_per_message_recipient(monkeypatch):
-    import httpx
+async def test_smtp_delivery_uses_the_per_message_recipient(monkeypatch):
     from app.core.config import get_settings
     from app.integrations.email_client import send_email_result
 
     captured = {}
 
-    class FakeResponse:
-        is_success = True
+    def fake_send_email(to, subject, html):
+        captured.update({'to': to, 'subject': subject, 'html': html})
+        return True
 
-        @staticmethod
-        def json():
-            return {'id': 'resend-message-123'}
-
-    class FakeClient:
-        def __init__(self, *args, **kwargs):
-            pass
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *args):
-            return None
-
-        async def post(self, url, *, headers, json):
-            captured.update({'url': url, 'headers': headers, 'json': json})
-            return FakeResponse()
-
-    monkeypatch.setattr(httpx, 'AsyncClient', FakeClient)
-    monkeypatch.setenv('EMAIL_PROVIDER', 'resend')
+    monkeypatch.setattr('app.integrations.email_client.send_email', fake_send_email)
+    monkeypatch.setenv('EMAIL_PROVIDER', 'smtp')
     monkeypatch.setenv('EMAIL_ENABLED', 'true')
-    monkeypatch.setenv('RESEND_API_KEY', 'test-only-key')
+    monkeypatch.setenv('SMTP_HOST', 'smtp.gmail.com')
+    monkeypatch.setenv('SMTP_PORT', '465')
+    monkeypatch.setenv('SMTP_USER', 'test@example.com')
+    monkeypatch.setenv('SMTP_PASS', 'app-password')
+    monkeypatch.setenv('EMAIL_FROM', 'test@example.com')
     get_settings.cache_clear()
     try:
         result = await send_email_result('different-user@example.test', 'Subject', '<p>Test</p>')
-        assert result == {
-            'accepted': True, 'provider': 'resend', 'message_id': 'resend-message-123',
-        }
-        assert captured['json']['to'] == ['different-user@example.test']
-        assert captured['headers']['Authorization'] == 'Bearer test-only-key'
+        assert result == {'accepted': True, 'provider': 'smtp'}
+        assert captured['to'] == 'different-user@example.test'
     finally:
         get_settings.cache_clear()
 
@@ -194,11 +179,11 @@ async def test_verification_email_contains_exact_url_encoded_token(monkeypatch):
     get_settings.cache_clear()
     captured = {}
 
-    async def fake_send_email(to, subject, html_body):
+    async def fake_send_email_result(to, subject, html_body):
         captured.update({'to': to, 'subject': subject, 'html': html_body})
-        return True
+        return {'accepted': True, 'provider': 'smtp'}
 
-    monkeypatch.setattr(email_client, 'send_email', fake_send_email)
+    monkeypatch.setattr(email_client, 'send_email_result', fake_send_email_result)
     monkeypatch.setenv('APP_BASE_URL', 'https://finovaultt.vercel.app')
     get_settings.cache_clear()
     try:

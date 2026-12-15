@@ -21,7 +21,6 @@ python-dateutil>=2.9,<3
 pdf2image
 pypdf>=5,<7
 Pillow
-aiosmtplib           # free SMTP (Mailhog in dev, Gmail SMTP in prod)
 python-telegram-bot  # free alert channel (WhatsApp replacement)
 rapidfuzz            # fuzzy name matching for fraud checks
 scikit-learn>=1.5,<2 # internal review-priority training and inference
