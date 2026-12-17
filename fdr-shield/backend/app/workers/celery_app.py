@@ -29,14 +29,15 @@ celery_app.conf.task_default_routing_key = 'celery'
 celery_app.conf.task_queues=(
     Queue('celery', exchange=task_exchange, routing_key='celery'),
     Queue('commands', exchange=task_exchange, routing_key='commands'),
+    Queue('emails', exchange=task_exchange, routing_key='emails'),
 )
 celery_app.conf.task_routes={
     'app.workers.tasks_workflow.process_workflow': {'queue': 'celery', 'routing_key': 'celery'},
-    'app.workers.tasks_commands.process_command': {'queue': 'commands'},
-    'app.workers.tasks_schedules.process_scheduled_execution': {'queue': 'commands'},
+    'app.workers.tasks_commands.process_command': {'queue': 'commands', 'routing_key': 'commands'},
+    'app.workers.tasks_schedules.process_scheduled_execution': {'queue': 'commands', 'routing_key': 'commands'},
     'app.workers.tasks_schedules.dispatch_due_schedules': {'queue': 'celery', 'routing_key': 'celery'},
     'app.workers.tasks_schedules.reconcile_scheduled_executions': {'queue': 'celery', 'routing_key': 'celery'},
-    'app.workers.tasks_schedules.dispatch_scheduled_emails': {'queue': 'celery', 'routing_key': 'celery'},
+    'app.workers.tasks_schedules.dispatch_scheduled_emails': {'queue': 'emails', 'routing_key': 'emails'},
 }
 celery_app.conf.timezone=settings.rules_default_tz
 celery_app.conf.enable_utc=True

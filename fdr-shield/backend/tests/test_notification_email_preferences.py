@@ -138,7 +138,7 @@ async def test_smtp_provider_fails_closed_without_credentials(monkeypatch):
     monkeypatch.setenv('EMAIL_FROM', '')
     get_settings.cache_clear()
     try:
-        assert send_email('user@example.test', 'Subject', '<p>Body</p>') is False
+        assert await send_email('user@example.test', 'Subject', '<p>Body</p>') is False
     finally:
         get_settings.cache_clear()
 
@@ -152,9 +152,9 @@ async def test_smtp_delivery_uses_the_per_message_recipient(monkeypatch):
 
     def fake_send_email(to, subject, html):
         captured.update({'to': to, 'subject': subject, 'html': html})
-        return True
+        return {'accepted': True, 'provider': 'smtp', 'message_id': None, 'retryable': False, 'error': None}
 
-    monkeypatch.setattr('app.integrations.email_client.send_email', fake_send_email)
+    monkeypatch.setattr('app.integrations.email_client._send_email', fake_send_email)
     monkeypatch.setenv('EMAIL_PROVIDER', 'smtp')
     monkeypatch.setenv('EMAIL_ENABLED', 'true')
     monkeypatch.setenv('SMTP_HOST', 'smtp.gmail.com')
@@ -165,7 +165,8 @@ async def test_smtp_delivery_uses_the_per_message_recipient(monkeypatch):
     get_settings.cache_clear()
     try:
         result = await send_email_result('different-user@example.test', 'Subject', '<p>Test</p>')
-        assert result == {'accepted': True, 'provider': 'smtp'}
+        assert result['accepted'] is True
+        assert result['provider'] == 'smtp'
         assert captured['to'] == 'different-user@example.test'
     finally:
         get_settings.cache_clear()

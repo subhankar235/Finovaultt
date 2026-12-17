@@ -49,8 +49,26 @@ def validate_trigger(trigger: dict, timezone_name: str, now: datetime | None = N
         if requested_utc > now_utc + MAX_ONCE_HORIZON:
             raise InvalidStateTransition('One-time schedules can be at most 366 days ahead.')
         return requested_utc
+    if mode == 'deadline':
+        # Deadline-based schedule: the actual start time will be calculated
+        # by the deadline service. The trigger stores the deadline for reference.
+        deadline_str = trigger.get('completion_deadline', '')
+        if not deadline_str:
+            raise InvalidStateTransition('Deadline-based trigger needs a completion_deadline.')
+        try:
+            deadline = datetime.fromisoformat(deadline_str)
+        except (TypeError, ValueError) as exc:
+            raise InvalidStateTransition('Deadline needs a valid ISO-8601 time.') from exc
+        if deadline.tzinfo is None:
+            deadline = deadline.replace(tzinfo=zone)
+        deadline_utc = deadline.astimezone(timezone.utc)
+        if deadline_utc <= now_utc:
+            raise InvalidStateTransition('Completion deadline must be in the future.')
+        # Return the deadline as the next_run_at; the dispatcher will adjust
+        # based on predicted duration.
+        return deadline_utc
     if mode != 'rrule':
-        raise InvalidStateTransition('Use a temporal trigger with mode=once or mode=rrule.')
+        raise InvalidStateTransition('Use a temporal trigger with mode=once, mode=deadline, or mode=rrule.')
 
     rule_text = str(trigger.get('rrule', '')).strip().upper()
     if not rule_text or len(rule_text) > 500:
@@ -111,6 +129,18 @@ async def create_schedule(
         next_run_at=next_run,
         status='active',
         notify_on_completion=data.get('notify_on_completion', True),
+        # Deadline-aware fields
+        requested_start_at=data.get('requested_start_at'),
+        requested_completion_deadline=data.get('requested_completion_deadline'),
+        trigger_type=data.get('trigger_type'),
+        intent=data.get('intent'),
+        normalized_intent=data.get('normalized_intent'),
+        execution_plan=data.get('execution_plan'),
+        completion_criteria=data.get('completion_criteria'),
+        notification_policy=data.get('notification_policy'),
+        predicted_duration_seconds=data.get('predicted_duration_seconds'),
+        predicted_queue_delay_seconds=data.get('predicted_queue_delay_seconds'),
+        execution_history=data.get('execution_history'),
     )
     session.add(schedule)
     await session.flush()
@@ -166,6 +196,14 @@ async def update_schedule(session: AsyncSession, user, schedule_id: int, data: d
             zone = ZoneInfo(schedule.timezone)
             schedule.trigger_definition['dtstart'] = datetime.now(timezone.utc).astimezone(zone).isoformat()
     schedule.next_run_at = validate_trigger(schedule.trigger_definition, schedule.timezone)
+    # Update deadline-aware fields if provided
+    for field in ('requested_start_at', 'requested_completion_deadline', 'trigger_type',
+                  'intent', 'normalized_intent', 'execution_plan', 'completion_criteria',
+                  'notification_policy', 'predicted_duration_seconds',
+                  'predicted_queue_delay_seconds', 'execution_history', 'deadline_met',
+                  'deadline_miss_reason'):
+        if data.get(field) is not None:
+            setattr(schedule, field, data[field])
     await record(
         session, user.id, 'scheduled_task', schedule.id, 'SCHEDULE_UPDATED', ip,
         {'schedule': [before, {'name': schedule.name, 'command_text': schedule.command_text,

@@ -1,4 +1,4 @@
-"""Backend email delivery via Gmail SMTP (smtplib, synchronous)."""
+"""Backend email delivery via Resend (primary) or SMTP fallback."""
 
 import logging
 import smtplib
@@ -6,45 +6,122 @@ import ssl
 from email.message import EmailMessage
 from email.utils import formataddr
 
+import httpx
+
 from app.core.config import get_settings
 
 logger = logging.getLogger(__name__)
 
 
-def send_email(to: str, subject: str, html: str) -> bool:
-    """Send an email via Gmail SMTP over SSL.
+def _settings():
+    return get_settings()
 
-    Synchronous because smtplib is blocking. Async call sites must use
-    ``run_in_threadpool`` or ``asyncio.to_thread`` to avoid blocking the
-    event loop.
-    """
-    settings = get_settings()
-    if not settings.email_enabled:
-        logger.info('Email delivery disabled; skipping send to %s', to)
-        return False
 
-    if not settings.smtp_host or not settings.smtp_port:
-        logger.error('SMTP host or port not configured; cannot send email to %s', to)
-        return False
-
-    if not settings.smtp_user or not settings.smtp_pass:
-        logger.error('SMTP credentials not configured; cannot send email to %s', to)
-        return False
-
-    if not settings.email_from:
-        logger.error('EMAIL_FROM not configured; cannot send email to %s', to)
-        return False
-
+def _msg(to: str, subject: str, html: str) -> EmailMessage:
+    settings = _settings()
     msg = EmailMessage()
     msg['Subject'] = subject
     msg['From'] = formataddr((settings.email_from_name, settings.email_from))
     msg['To'] = to
-
-    msg.set_content(
-        'Please open this email in an HTML-compatible email client.'
-    )
+    msg.set_content('Please open this email in an HTML-compatible email client.')
     msg.add_alternative(html, subtype='html')
+    return msg
 
+
+def _send_via_resend(to: str, subject: str, html: str) -> dict:
+    """Send via Resend HTTP API. Returns a provider-style result dict."""
+    settings = _settings()
+    if not settings.resend_api_key or not settings.resend_api_key.strip():
+        return {
+            'accepted': False,
+            'provider': 'resend',
+            'retryable': False,
+            'error': 'Resend API key not configured.',
+        }
+
+    try:
+        with httpx.Client(timeout=30) as client:
+            response = client.post(
+                'https://api.resend.com/emails',
+                headers={
+                    'Authorization': f'Bearer {settings.resend_api_key}',
+                    'Content-Type': 'application/json',
+                    'Idempotency-Key': f'resend-{settings.email_from}-{to}-{subject[:40]}',
+                },
+                json={
+                    'from': formataddr((settings.email_from_name, settings.email_from)),
+                    'to': [to],
+                    'subject': subject,
+                    'html': html,
+                },
+            )
+        try:
+            response_data = response.json()
+        except ValueError:
+            response_data = {}
+
+        if response.is_success:
+            return {
+                'accepted': True,
+                'provider': 'resend',
+                'message_id': response_data.get('id'),
+                'retryable': False,
+                'error': None,
+            }
+        status = response.status_code
+        # 4xx errors are permanent (bad key, bad sender, bad recipient)
+        # 429 and 5xx are temporary
+        retryable = status == 429 or status >= 500
+        return {
+            'accepted': False,
+            'provider': 'resend',
+            'retryable': retryable,
+            'error': f'Resend rejected email (HTTP {status}): {response_data.get("message", "")}',
+            'response_data': response_data,
+        }
+    except httpx.TimeoutException:
+        return {
+            'accepted': False,
+            'provider': 'resend',
+            'retryable': True,
+            'error': 'Resend request timed out.',
+        }
+    except Exception:
+        logger.exception('Resend request failed')
+        return {
+            'accepted': False,
+            'provider': 'resend',
+            'retryable': True,
+            'error': 'Resend could not be reached.',
+        }
+
+
+def _send_via_smtp(to: str, subject: str, html: str) -> dict:
+    """Send via SMTP. Returns a provider-style result dict."""
+    settings = _settings()
+    if not settings.smtp_host or not settings.smtp_port:
+        return {
+            'accepted': False,
+            'provider': 'smtp',
+            'retryable': True,
+            'error': 'SMTP host or port not configured.',
+        }
+    if not settings.smtp_user or not settings.smtp_pass:
+        return {
+            'accepted': False,
+            'provider': 'smtp',
+            'retryable': False,
+            'error': 'SMTP credentials not configured.',
+        }
+    if not settings.email_from:
+        return {
+            'accepted': False,
+            'provider': 'smtp',
+            'retryable': False,
+            'error': 'EMAIL_FROM not configured.',
+        }
+
+    msg = _msg(to, subject, html)
     try:
         context = ssl.create_default_context()
         with smtplib.SMTP_SSL(
@@ -55,46 +132,95 @@ def send_email(to: str, subject: str, html: str) -> bool:
         ) as server:
             server.login(settings.smtp_user, settings.smtp_pass)
             result = server.send_message(msg)
-
         if result:
             logger.error('SMTP rejected recipient(s): %s', result)
-            return False
-
-        logger.info('Email successfully sent to %s', to)
-        return True
-
+            return {
+                'accepted': False,
+                'provider': 'smtp',
+                'retryable': True,
+                'error': f'SMTP rejected recipient(s): {result}',
+            }
+        logger.info('Email successfully sent via SMTP to %s', to)
+        return {
+            'accepted': True,
+            'provider': 'smtp',
+            'message_id': None,
+            'retryable': False,
+            'error': None,
+        }
     except smtplib.SMTPAuthenticationError:
-        logger.exception('Gmail SMTP authentication failed for %s', to)
-        return False
+        logger.exception('SMTP authentication failed for %s', to)
+        return {
+            'accepted': False,
+            'provider': 'smtp',
+            'retryable': False,
+            'error': 'SMTP authentication failed.',
+        }
     except (smtplib.SMTPException, OSError, ssl.SSLError):
-        logger.exception('Gmail SMTP delivery failed for %s', to)
-        return False
+        logger.exception('SMTP delivery failed for %s', to)
+        return {
+            'accepted': False,
+            'provider': 'smtp',
+            'retryable': True,
+            'error': 'SMTP delivery failed.',
+        }
+
+
+def _send_email(to: str, subject: str, html: str) -> dict:
+    """Send an email via the configured provider.
+
+    Resend is the primary provider when configured; SMTP is the fallback.
+    Returns a provider-style result dict with accepted, provider, message_id,
+    retryable, and error fields.
+    """
+    settings = _settings()
+    if not settings.email_enabled:
+        logger.info('Email delivery disabled; skipping send to %s', to)
+        return {
+            'accepted': False,
+            'provider': settings.email_provider,
+            'retryable': False,
+            'error': 'Email delivery is disabled.',
+        }
+
+    provider = settings.email_provider.strip().lower()
+
+    if provider == 'resend':
+        result = _send_via_resend(to, subject, html)
+        # Fallback to SMTP if Resend fails with a temporary error
+        if not result.get('accepted') and result.get('retryable', True):
+            logger.warning(
+                'Resend failed, falling back to SMTP for %s: %s',
+                to,
+                result.get('error'),
+            )
+            smtp_result = _send_via_smtp(to, subject, html)
+            if smtp_result.get('accepted'):
+                smtp_result['provider'] = 'smtp-fallback'
+                return smtp_result
+        return result
+    else:
+        return _send_via_smtp(to, subject, html)
 
 
 async def send_email_result(to: str, subject: str, html_body: str) -> dict:
-    """Async wrapper around :func:`send_email` for use in async call sites.
-
-    Returns a provider-style result dict for compatibility with the outbox
-    and scheduled-email dispatchers.
-    """
+    """Async wrapper around :func:`_send_email` for use in async call sites."""
     from starlette.concurrency import run_in_threadpool
 
-    accepted = await run_in_threadpool(send_email, to, subject, html_body)
-    if accepted:
-        return {'accepted': True, 'provider': 'smtp'}
-    return {
-        'accepted': False,
-        'provider': 'smtp',
-        'retryable': True,
-        'error': 'SMTP delivery failed.',
-    }
+    return await run_in_threadpool(_send_email, to, subject, html_body)
+
+
+async def send_email(to: str, subject: str, html_body: str) -> bool:
+    """Backward-compatible async wrapper returning bool."""
+    result = await send_email_result(to, subject, html_body)
+    return bool(result.get('accepted'))
 
 
 async def send_custom_email_verification(to: str, token: str) -> bool:
     from html import escape
     from urllib.parse import urlencode
 
-    settings = get_settings()
+    settings = _settings()
     base_url = settings.app_base_url.rstrip('/')
     link = f'{base_url}/verify-notification-email?{urlencode({"token": token})}'
     return await send_email_result(

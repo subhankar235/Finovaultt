@@ -4,6 +4,7 @@ The FDR remains the business record. These tables store execution and authorizat
 state separately so worker progress never has to overwrite FDR business history.
 """
 from datetime import datetime, timezone
+import sqlalchemy as sa
 from sqlalchemy import (Boolean, CheckConstraint, DateTime, ForeignKey, Index,
     Float, Integer, JSON, String, Text, UniqueConstraint)
 from sqlalchemy.orm import Mapped, mapped_column
@@ -359,6 +360,7 @@ class ScheduledTask(Base):
         ),
         Index('ix_scheduled_task_due', 'status', 'next_run_at'),
         Index('ix_scheduled_task_owner', 'user_id', 'created_at'),
+        Index('ix_scheduled_task_deadline', 'requested_completion_deadline', 'status'),
     )
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'), nullable=False)
@@ -373,6 +375,20 @@ class ScheduledTask(Base):
     notify_on_completion: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+    # Deadline-aware scheduling fields
+    requested_start_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    requested_completion_deadline: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    trigger_type: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    intent: Mapped[str | None] = mapped_column(Text, nullable=True)
+    normalized_intent: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    execution_plan: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    completion_criteria: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    notification_policy: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    deadline_met: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    deadline_miss_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    predicted_duration_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    predicted_queue_delay_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    execution_history: Mapped[list | None] = mapped_column(JSON, nullable=True)
 
 
 class ScheduledExecution(Base):
@@ -411,6 +427,12 @@ class ScheduledExecution(Base):
     lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+    # Deadline-aware execution timing fields
+    planned_start_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    actual_execution_duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    deadline_met: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    deadline_miss_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    execution_history: Mapped[list | None] = mapped_column(JSON, nullable=True)
 
 
 class ScheduledEmailDelivery(Base):
@@ -420,6 +442,9 @@ class ScheduledEmailDelivery(Base):
         UniqueConstraint('scheduled_execution_id', 'notification_type',
                          name='uq_scheduled_email_occurrence_type'),
         Index('ix_scheduled_email_delivery_status', 'status', 'next_attempt_at'),
+        Index('ix_scheduled_email_idempotency', 'idempotency_key',
+              postgresql_where=sa.text('idempotency_key IS NOT NULL')),
+        Index('ix_scheduled_email_status_created', 'status', 'created_at'),
     )
     id: Mapped[int] = mapped_column(primary_key=True)
     scheduled_execution_id: Mapped[int] = mapped_column(
@@ -431,11 +456,31 @@ class ScheduledEmailDelivery(Base):
     payload: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     provider: Mapped[str] = mapped_column(String(40), nullable=False)
     provider_message_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    idempotency_key: Mapped[str | None] = mapped_column(String(255), nullable=True)
     status: Mapped[str] = mapped_column(String(24), nullable=False, default='pending')
     attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Observability timestamps
+    notification_worker_started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True,
+    )
+    resend_request_started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True,
+    )
+    resend_response_received_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True,
+    )
+    email_accepted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True,
+    )
+    email_delivered_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True,
+    )
+    email_failed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True,
+    )
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
