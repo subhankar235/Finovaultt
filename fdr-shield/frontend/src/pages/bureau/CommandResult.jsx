@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { client } from '../../api/client';
 import { ErrorState, LoadingState } from '../../components/common/PageStates';
 import AIResponseRenderer from '../../components/command/AIResponseRenderer';
+import PremiumResponseRenderer from '../../components/command/PremiumResponseRenderer';
 
 const taskLabels = {
   list_recent_fdrs: 'Retrieve recent FDR records',
@@ -23,39 +24,7 @@ const taskLabel = (tool) => taskLabels[tool] || 'Complete the requested FDR oper
 function StructuredToolResult({ step }) {
   const data = step?.result?.data;
   if (!data || typeof data !== 'object') return null;
-  const groups = Array.isArray(data.grouped_by_institution) ? data.grouped_by_institution : null;
-  const records = groups
-    ? groups.flatMap((group) => (group.records || []).map((record) => ({ ...record, _institution: group.institution })))
-    : (data.records || data.results || data.discrepancies || data.unresolved_discrepancies || []);
-  if (!Array.isArray(records) || records.length === 0) return null;
-  const visible = records.slice(0, 500);
-  const total = data.total_count ?? data.total ?? data.found ?? records.length;
-  return (
-    <div className="mt-3 rounded-lg border bg-white p-3">
-      <p className="text-sm font-semibold">
-        Tool records · showing {visible.length} of {total}{data.truncated ? ' (capped)' : ''}
-      </p>
-      {groups ? groups.map((group) => (
-        <section key={group.institution} className="mt-2">
-          <h5 className="text-sm font-medium">{group.institution} · {group.count}</h5>
-        </section>
-      )) : null}
-      <ul className="mt-2 max-h-[32rem] space-y-1 overflow-auto text-xs">
-        {visible.map((record, index) => (
-          <li key={`${record.fdr_id || record.fdr_number || record.id || 'row'}-${index}`} className="rounded bg-slate-50 p-2">
-            <strong>{record.fdr_number || `FDR #${record.fdr_id || record.id || '—'}`}</strong>
-            {record._institution ? ` · ${record._institution}` : ''}
-            {record.field ? ` · ${record.field} discrepancy (${record.severity || 'severity not recorded'})` : ''}
-            {record.bank_name ? ` · ${record.bank_name}` : ''}
-            {record.amount != null ? ` · amount ${Number(record.amount).toLocaleString()}` : ''}
-            {record.maturity_date ? ` · maturity ${record.maturity_date}` : ''}
-            {record.record_status || record.lifecycle_state ? ` · ${record.lifecycle_state || record.record_status}` : ''}
-            {record.observed_value != null ? ` · observed ${record.observed_value}` : ''}
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
+  return <PremiumResponseRenderer data={data} />;
 }
 
 export default function CommandResult() {

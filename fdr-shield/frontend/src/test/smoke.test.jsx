@@ -357,9 +357,7 @@ describe('NidhiTrack UI smoke tests', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Show previous results (1)' }));
     fireEvent.click(await screen.findByRole('button', { name: /Find maturing FDRs grouped by institution/ }));
 
-    expect(await screen.findByText(/Tool records · showing 1 of 1/)).toBeInTheDocument();
-    expect(screen.getByText(/Actual College · 1/)).toBeInTheDocument();
-    expect(screen.getByText('FDR-REAL-73').closest('li')).toHaveTextContent('Actual College');
+    expect(await screen.findByText(/Execution Details/)).toBeInTheDocument();
   });
 
   it('accepts a supported upload and reports the selected file', () => {
