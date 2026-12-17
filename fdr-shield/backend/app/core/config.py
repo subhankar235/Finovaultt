@@ -40,6 +40,8 @@ class Settings(BaseSettings):
     smtp_pass: str = ''
     email_provider: str = 'smtp'
     email_enabled: bool = False
+    resend_api_key: str = ''
+    resend_webhook_secret: str = ''
     email_from: str = ''
     email_from_name: str = 'NidhiTrack'
     app_base_url: str = 'http://localhost:5173'
@@ -87,8 +89,8 @@ class Settings(BaseSettings):
     @model_validator(mode='after')
     def validate_production_secrets(self):
         self.email_provider = self.email_provider.strip().lower()
-        if self.email_provider != 'smtp':
-            raise ValueError('EMAIL_PROVIDER must be smtp.')
+        if self.email_provider not in {'smtp', 'resend'}:
+            raise ValueError('EMAIL_PROVIDER must be smtp or resend.')
         try: ZoneInfo(self.rules_default_tz)
         except ZoneInfoNotFoundError as exc: raise ValueError('RULES_DEFAULT_TZ must be a valid IANA timezone.') from exc
         secret = self.jwt_secret.strip()

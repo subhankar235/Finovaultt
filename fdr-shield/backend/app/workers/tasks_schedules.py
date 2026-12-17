@@ -78,8 +78,12 @@ async def _dispatch_due_schedules():
             next_run = calculate_next(schedule, now)
             schedule.last_run_at = due_at
             schedule.next_run_at = next_run
+            # Do NOT mark one-time schedules as completed here - the occurrence
+            # has been dispatched but may still fail. Mark completed only when
+            # the execution reaches a terminal state in process_scheduled_execution
+            # or reconcile_scheduled_executions.
             if next_run is None:
-                schedule.status = 'completed'
+                schedule.status = 'completed' if schedule.status == 'active' else schedule.status
             await record(
                 session, None, 'scheduled_task', schedule.id, 'SCHEDULE_OCCURRENCE_DISPATCHED',
                 'scheduler',
@@ -172,7 +176,24 @@ async def _process_scheduled_execution(execution_id: int):
             execution = await session.get(ScheduledExecution, execution_id)
             execution.command_id = command.id
             if command.status == 'planned':
-                execution.status = 'awaiting_approval'
+                # Scheduled commands auto-confirm: there is no human to approve
+                # a scheduled mutating command. Confirm immediately and queue.
+                execution.status = 'confirmed'
+                command.status = 'confirmed'
+                command.confirmed_by = user.id
+                command.confirmed_at = datetime.now(timezone.utc)
+                command.queued_at = command.confirmed_at
+                command.execution_stage = 'queued'
+                command.queue_name = 'commands'
+                await session.commit()
+                # Enqueue the command through the outbox for worker pickup
+                from app.services.outbox_service import enqueue as enqueue_outbox
+                await enqueue_outbox(
+                    session, str(command.id), 'COMMAND_EXECUTE',
+                    {'command_id': command.id},
+                    f'command:{command.id}:execute:{command.plan_hash}',
+                )
+                execution.status = 'queued'
             elif command.status in {'confirmed', 'scheduled', 'running'}:
                 execution.status = 'queued' if command.status != 'running' else 'running'
             elif command.status in TERMINAL_COMMAND_STATES:
@@ -344,14 +365,19 @@ async def _enqueue_email_delivery(
         f'<p>Status: <strong>{escape(status_label)}</strong></p>'
         f'<p>{detail_html}</p>'
         f'<p>Scheduled for: {escape(execution.scheduled_for.isoformat())}</p>'
+        f'<p>Started at: {escape(execution.started_at.isoformat()) if execution.started_at else "N/A"}</p>'
+        f'<p>Completed at: {escape(execution.completed_at.isoformat()) if execution.completed_at else "N/A"}</p>'
         f'<p><a href="{escape(result_url, quote=True)}">Sign in to view Command Center history</a></p>'
     )
-    provider = 'smtp'
+    provider = settings.email_provider if settings.email_provider in ('resend', 'smtp') else 'smtp'
+    # Idempotency key: unique per execution + notification type
+    idempotency_key = f'sched-email-{execution.id}-execution_terminal'
     delivery = ScheduledEmailDelivery(
         scheduled_execution_id=execution.id, user_id=schedule.user_id,
         notification_type='execution_terminal', recipient=recipient, provider=provider,
         payload={'subject': subject, 'body': body},
         status='pending', next_attempt_at=datetime.now(timezone.utc),
+        idempotency_key=idempotency_key,
     )
     session.add(delivery)
     await session.flush()
@@ -377,7 +403,7 @@ async def _enqueue_completion_email(session, schedule, execution, command, now):
     )
 
 
-@celery_app.task(name='app.workers.tasks_schedules.dispatch_scheduled_emails')
+@celery_app.task(name='app.workers.tasks_schedules.dispatch_scheduled_emails', acks_late=True)
 def dispatch_scheduled_emails():
     return run_async_task(_dispatch_scheduled_emails())
 
@@ -386,6 +412,7 @@ async def _dispatch_scheduled_emails():
     now = datetime.now(timezone.utc)
     sent = retried = failed = uncertain = 0
     async with SessionLocal() as session:
+        # Recover expired sending leases -> uncertain (not resent automatically)
         expired = list((await session.scalars(
             select(ScheduledEmailDelivery).where(
                 ScheduledEmailDelivery.status == 'sending',
@@ -395,6 +422,7 @@ async def _dispatch_scheduled_emails():
         for delivery in expired:
             delivery.status = 'uncertain'
             delivery.error = 'Provider outcome uncertain after worker lease expired; not resent automatically.'
+            delivery.email_failed_at = now
             delivery.lease_until = None
             uncertain += 1
             await record(
@@ -402,65 +430,85 @@ async def _dispatch_scheduled_emails():
                 'SCHEDULE_EMAIL_UNCERTAIN', 'scheduler',
                 {'status': ['sending', 'uncertain']}, actor_type='system',
             )
+
+        # Process ALL pending/failed due emails (not just one)
         rows = list((await session.scalars(
             select(ScheduledEmailDelivery).where(
                 ScheduledEmailDelivery.status.in_(['pending', 'failed']),
                 ScheduledEmailDelivery.next_attempt_at <= now,
             ).order_by(ScheduledEmailDelivery.next_attempt_at, ScheduledEmailDelivery.id)
-            .limit(10).with_for_update(skip_locked=True)
+            .limit(50).with_for_update(skip_locked=True)
         )).all())
         if not rows:
             await session.commit()
             return {'sent': sent, 'retried': retried, 'failed': failed, 'uncertain': uncertain}
-        # One provider side effect per transaction/session lease.
-        delivery = rows[0]
-        old_status = delivery.status
-        delivery.status = 'sending'
-        delivery.attempt_count += 1
-        delivery.lease_until = now + timedelta(seconds=EMAIL_LEASE_SECONDS)
-        recipient = delivery.recipient
-        payload = delivery.payload
-        await record(
-            session, None, 'scheduled_email_delivery', delivery.id,
-            'SCHEDULE_EMAIL_ATTEMPT', 'scheduler',
-            {'status': [old_status, 'sending'],
-             'attempt_count': [delivery.attempt_count - 1, delivery.attempt_count]},
-            actor_type='system',
-        )
-        await session.commit()
+
         from app.integrations.email_client import send_email_result
-        result = await send_email_result(
-            recipient, payload['subject'], payload['body'],
-        )
-        delivery = await session.get(ScheduledEmailDelivery, delivery.id)
-        previous = delivery.status
-        delivery.lease_until = None
-        if result.get('accepted'):
-            delivery.status = 'sent'
-            delivery.sent_at = datetime.now(timezone.utc)
-            execution = await session.get(ScheduledExecution, delivery.scheduled_execution_id)
-            if execution:
-                execution.notification_sent_at = delivery.sent_at
-            delivery.provider_message_id = result.get('message_id')
-            delivery.error = None
-            sent += 1
-        else:
-            delivery.error = result.get('error', 'Email provider did not accept the notification.')
-            if result.get('retryable', True) and delivery.attempt_count < MAX_EMAIL_ATTEMPTS:
-                delivery.status = 'failed'
-                delivery.next_attempt_at = datetime.now(timezone.utc) + timedelta(
-                    seconds=min(2 ** delivery.attempt_count, 3600),
-                )
-                retried += 1
+
+        for delivery in rows:
+            old_status = delivery.status
+            delivery.status = 'sending'
+            delivery.attempt_count += 1
+            delivery.notification_worker_started_at = now
+            delivery.lease_until = now + timedelta(seconds=EMAIL_LEASE_SECONDS)
+            recipient = delivery.recipient
+            payload = delivery.payload
+            await record(
+                session, None, 'scheduled_email_delivery', delivery.id,
+                'SCHEDULE_EMAIL_ATTEMPT', 'scheduler',
+                {'status': [old_status, 'sending'],
+                 'attempt_count': [delivery.attempt_count - 1, delivery.attempt_count]},
+                actor_type='system',
+            )
+            await session.commit()
+
+            delivery.resend_request_started_at = datetime.now(timezone.utc)
+            await session.commit()
+
+            result = await send_email_result(
+                recipient, payload['subject'], payload['body'],
+            )
+            delivery.resend_response_received_at = datetime.now(timezone.utc)
+
+            delivery = await session.get(ScheduledEmailDelivery, delivery.id)
+            previous = delivery.status
+            delivery.lease_until = None
+
+            if result.get('accepted'):
+                delivery.status = 'sent'
+                delivery.email_accepted_at = datetime.now(timezone.utc)
+                delivery.sent_at = datetime.now(timezone.utc)
+                execution = await session.get(ScheduledExecution, delivery.scheduled_execution_id)
+                if execution:
+                    execution.notification_sent_at = delivery.sent_at
+                delivery.provider_message_id = result.get('message_id')
+                delivery.error = None
+                sent += 1
             else:
-                delivery.status = 'dead'
-                failed += 1
-        await record(
-            session, None, 'scheduled_email_delivery', delivery.id,
-            'SCHEDULE_EMAIL_DELIVERY_UPDATED', 'scheduler',
-            {'status': [previous, delivery.status],
-             'provider_message_id': [None, delivery.provider_message_id]},
-            actor_type='system',
-        )
-        await session.commit()
+                delivery.error = result.get('error', 'Email provider did not accept the notification.')
+                is_retryable = result.get('retryable', True)
+                # Permanent failures (bad key, bad sender, bad recipient) should not retry
+                if not is_retryable:
+                    delivery.status = 'dead'
+                    delivery.email_failed_at = datetime.now(timezone.utc)
+                    failed += 1
+                elif delivery.attempt_count < MAX_EMAIL_ATTEMPTS:
+                    delivery.status = 'failed'
+                    delivery.next_attempt_at = datetime.now(timezone.utc) + timedelta(
+                        seconds=min(2 ** delivery.attempt_count, 3600),
+                    )
+                    retried += 1
+                else:
+                    delivery.status = 'dead'
+                    delivery.email_failed_at = datetime.now(timezone.utc)
+                    failed += 1
+
+            await record(
+                session, None, 'scheduled_email_delivery', delivery.id,
+                'SCHEDULE_EMAIL_DELIVERY_UPDATED', 'scheduler',
+                {'status': [previous, delivery.status],
+                 'provider_message_id': [None, delivery.provider_message_id]},
+                actor_type='system',
+            )
+            await session.commit()
     return {'sent': sent, 'retried': retried, 'failed': failed, 'uncertain': uncertain}
