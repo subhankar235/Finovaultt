@@ -2,10 +2,10 @@
 import logging
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
-from app.core.database import get_session
+from app.core.database import classify_database_error, get_session
 from app.core.deps import get_current_user, get_client_ip
 from app.core.exceptions import AccountStatusError, AuthError, RateLimitError
 from app.core.cookies import (COOKIE_ACCESS, COOKIE_CSRF, COOKIE_REFRESH,
@@ -34,11 +34,16 @@ async def _shared_login(body: LoginCredentials, request: Request,
                         response: Response, session: AsyncSession, portal: str) -> dict | JSONResponse:
     # A portal login replaces the current shared SSO session. Middleware requires
     # CSRF on login requests so a cross-site request cannot revoke that session.
-    await auth_service.logout(session,request.cookies.get(COOKIE_REFRESH),
-        request.cookies.get(COOKIE_ACCESS),get_client_ip(request))
     try:
+        await auth_service.logout(session,request.cookies.get(COOKIE_REFRESH),
+            request.cookies.get(COOKIE_ACCESS),get_client_ip(request))
         data = await auth_service.login(session, str(body.email), body.password, portal,
             get_client_ip(request), request.headers.get('user-agent'))
+    except (SQLAlchemyError, OSError, TimeoutError) as exc:
+        logger.error('auth_database_failure',extra={
+            'request_id':getattr(request.state,'request_id',None),
+            'portal':portal,'failure_category':classify_database_error(exc)})
+        raise
     except RateLimitError as exc:
         await session.commit()
         return _login_error_response(request,429,'RATE_LIMITED',str(exc))

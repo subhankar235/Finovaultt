@@ -265,7 +265,7 @@ async def logout(session: AsyncSession, refresh_raw: str | None, access_raw: str
                 if family_id:
                     await session.execute(update(RefreshToken).where(RefreshToken.family_id == family_id,
                         RefreshToken.revoked_at.is_(None)).values(revoked_at=utcnow()))
-        except Exception:
+        except AuthError:
             user = None
     if user:
         if not family_id:

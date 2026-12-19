@@ -1,7 +1,9 @@
 import logging
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from app.core.config import get_settings
+from app.core.database import check_database, classify_database_error, close_database
 from app.core.middleware import AuditMiddleware, CSRFMiddleware, add_request_id
 from app.core.exceptions import register_exception_handlers
 from app.api.v1.router import api_router
@@ -17,6 +19,25 @@ async def on_startup():
         logger.exception('Document storage initialization failed.')
         raise
 async def health(): return {'status':'ok'}
+
+
+async def database_health(request: Request):
+    try:
+        await check_database()
+    except Exception as exc:
+        category = classify_database_error(exc)
+        request_id = getattr(request.state, 'request_id', None)
+        logger.warning('database_health_failed', extra={
+            'request_id': request_id, 'failure_category': category,
+        })
+        return JSONResponse(status_code=503, content={
+            'status': 'not_ready',
+            'database': {'status': 'unavailable', 'category': category},
+            'request_id': request_id,
+        })
+    return {'status': 'ready', 'database': {'status': 'ok'}}
+
+
 def create_app()->FastAPI:
     app=FastAPI(title='NidhiTrack',version='1.0.0')
     settings=get_settings()
@@ -26,6 +47,9 @@ def create_app()->FastAPI:
     app.add_middleware(AuditMiddleware); app.add_middleware(CSRFMiddleware); app.middleware('http')(add_request_id)
     app.add_middleware(CORSMiddleware,allow_origins=sorted(origins),allow_credentials=True,allow_methods=['GET','POST','PUT','PATCH','DELETE','OPTIONS'],allow_headers=['*'],expose_headers=['X-Request-ID','Authorization'],max_age=86400)
     register_exception_handlers(app); app.include_router(api_router,prefix='/api/v1')
-    app.add_api_route('/',health,methods=['GET']); app.add_api_route('/health',health,methods=['GET']); app.add_event_handler('startup',on_startup)
+    app.add_api_route('/',health,methods=['GET']); app.add_api_route('/health',health,methods=['GET'])
+    app.add_api_route('/health/ready',database_health,methods=['GET'])
+    app.add_api_route('/health/database',database_health,methods=['GET'])
+    app.add_event_handler('startup',on_startup); app.add_event_handler('shutdown',close_database)
     return app
 app=create_app()
