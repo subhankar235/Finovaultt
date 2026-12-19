@@ -115,10 +115,10 @@ export function InstitutionNotifications(){
 }
 
 export function InstitutionAssistant(){
- const[open,setOpen]=useState(false),[message,setMessage]=useState(''),[items,setItems]=useState([]),[busy,setBusy]=useState(false),[error,setError]=useState(null);
+ const[open,setOpen]=useState(false),[message,setMessage]=useState(''),[items,setItems]=useState([]),[busy,setBusy]=useState(false),[error,setError]=useState(null),[conversationId,setConversationId]=useState(null);
  const opener=useRef(null),messageInput=useRef(null);
  useEffect(()=>{if(!open)return;messageInput.current?.focus();const onKey=e=>{if(e.key==='Escape')setOpen(false)};window.addEventListener('keydown',onKey);return()=>{window.removeEventListener('keydown',onKey);opener.current?.focus?.()}},[open]);
- async function send(e){e.preventDefault();if(!message.trim())return;const text=message.trim();setItems(x=>[...x,{role:'user',text}]);setMessage('');setBusy(true);setError(null);try{const{data}=await client.post('/institution/assistant/messages',{message:text});setItems(x=>[...x,{role:'assistant',text:data.reply,next_action:data.next_action}]);}catch(x){setError(x);}finally{setBusy(false)}}
+ async function send(e){e.preventDefault();if(!message.trim())return;const text=message.trim();setItems(x=>[...x,{role:'user',text}]);setMessage('');setBusy(true);setError(null);try{const{data}=await client.post('/institution/assistant/messages',{message:text,conversation_id:conversationId});setConversationId(data.conversation_id||conversationId);setItems(x=>[...x,{role:'assistant',text:data.reply,next_action:data.next_action,citations:data.citations,execution_status:data.execution_status}]);}catch(x){setError(x);}finally{setBusy(false)}}
  return (
   <>
    <button

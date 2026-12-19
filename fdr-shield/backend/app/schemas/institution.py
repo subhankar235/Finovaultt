@@ -33,9 +33,14 @@ class InstitutionOut(BaseModel):
 class AssistantMessageRequest(BaseModel):
     message: str
     fdr_ref: str | None = None
+    conversation_id: str | None = None
 
 class AssistantMessageResponse(BaseModel):
     reply: str
     tool_used: str | None = None
     next_action: str | None = None
     fdr_ref: str | None = None
+    execution_status: str | None = None
+    citations: list | None = None
+    trace_id: str | None = None
+    conversation_id: str | None = None

@@ -87,6 +87,25 @@ class Settings(BaseSettings):
     ml_anomaly_demo: bool = False
     google_client_id: str = ''
 
+    # ==========================================
+    # INSTITUTIONAL AI ASSISTANT — LLM CONFIG
+    # Dedicated configuration separate from AICTE Command Center
+    # ==========================================
+    institution_ai_enabled: bool = False
+    institution_ai_provider: str = 'groq'
+    institution_groq_api_key: str = ''
+    institution_groq_model: str = 'openai/gpt-oss-120b'
+    institution_groq_base_url: str = 'https://api.groq.com/openai/v1'
+    institution_ai_temperature: float = 0.2
+    institution_ai_max_tokens: int = 4096
+    institution_ai_timeout_seconds: int = 60
+    institution_ai_max_retries: int = 3
+    institution_ai_fallback_enabled: bool = False
+
+    # Optional institutional Gemini (only if a separate institutional account is configured)
+    institution_gemini_api_key: str = ''
+    institution_gemini_model: str = ''
+
     @model_validator(mode='after')
     def validate_production_secrets(self):
         self.email_provider = self.email_provider.strip().lower()

@@ -111,6 +111,51 @@ Migration `0030_scheduled_command_execution` adds owner-scoped `scheduled_tasks`
 
 Public Institution and AICTE Official applications enter their approval queues immediately; email verification is temporarily disabled. AICTE Officials decide Institution applications; the Super Admin (stored role `admin` for backward compatibility) approves/rejects Official applications and may decide Institution applications directly. Public application decisions can be audit-logged and overridden by a Super Admin. The one-time setup page at `/super-admin/setup` posts to `/api/v1/auth/register/super-admin`; it requires `SUPER_ADMIN_SETUP_SECRET` in the backend environment, stores only an Argon2id password hash, and uses the same PostgreSQL advisory/SQLite immediate lock as the CLI bootstrap. It closes permanently after a Super Admin row is created; no additional public Super Admin signup is available.
 
+### Institutional AI Assistant (Phase 10+)
+
+The Institutional AI Assistant is a dedicated, production-grade LangGraph multi-agent system
+completely separate from the AICTE Command Center. It uses its own `INSTITUTION_*` LLM
+configuration (Groq API key, model, provider routing) and its own tool registry.
+
+**Files:**
+- `app/services/institution_llm_service.py` — Dedicated institutional LLM service (Groq + optional Gemini).
+  Never imports or uses AICTE `command_llm_*` credentials.
+- `app/services/institution_tools/registry.py` — Tool registry with 70 tools across 6 categories
+  (A: FDR/case info, B: actions, C: conversation/memory, D: notifications, E: validation/security,
+  F: execution/system management).
+- `app/services/institution_tools/dispatcher.py` — Central tool dispatcher enforcing allowlisting,
+  schema validation, auth, confirmation, idempotency, timeouts, and audit logging.
+- `app/services/institution_tools/fdr_tools.py` — Category A read-only FDR/case information handlers.
+- `app/services/institution_tools/action_tools.py` — Category B state-changing action handlers.
+- `app/services/institution_tools/conversation_tools.py` — Category C conversation/memory handlers.
+- `app/services/institution_tools/notification_tools.py` — Category D notification handlers.
+- `app/services/institution_tools/validation_tools.py` — Category E validation/security handlers.
+- `app/services/institution_tools/system_tools.py` — Category F execution/system handlers.
+- `app/services/institution_conversation.py` — Persistent conversation memory (user-scoped).
+- `app/services/institution_agent/state.py` — Typed LangGraph state.
+- `app/services/institution_agent/safety_validation.py` — Agent 7: prompt injection, redaction, allowlists.
+- `app/services/institution_agent/supervisor.py` — Agent 1: supervisor/orchestrator routing.
+- `app/services/institution_agent/intent_planning.py` — Agent 2: intent detection + planning.
+- `app/services/institution_agent/tool_discovery.py` — Agent 3: dynamic tool discovery from registry.
+- `app/services/institution_agent/retrieval_context.py` — Agent 4: RAG (pgvector) + SQL retrieval.
+- `app/services/institution_agent/tool_execution.py` — Agent 5: tool execution via dispatcher.
+- `app/services/institution_agent/memory_conversation.py` — Agent 6: conversation history + follow-up refs.
+- `app/services/institution_agent/graph.py` — LangGraph StateGraph assembly and execution.
+- `app/services/institution_assistant_service.py` — POST /institution/assistant/messages handler (rewritten to use LangGraph).
+- `app/api/v1/institutions.py` — Updated assistant messages endpoint with conversation_id support.
+- `app/schemas/institution.py` — Updated AssistantMessageRequest/Response with new fields.
+- `tests/test_institution_ai_assistant.py` — 23 tests covering registry, dispatcher, LLM, graph, isolation.
+
+**Key design:**
+- Dedicated `INSTITUTION_AI_ENABLED`, `INSTITUTION_GROQ_API_KEY`, `INSTITUTION_GROQ_MODEL`, etc.
+  environment variables (see `.env.render.example`).
+- Zero AICTE credential sharing: no `command_llm_*` settings are imported.
+- All state changes call `audit_service.record` in the same transaction.
+- Institution-level data isolation enforced at the dispatcher layer (FDR scope, institution scope).
+- Human-in-the-loop confirmation required for all state-changing (Category B) tools.
+- RAG integration via pgvector hybrid search (semantic + keyword + RRF).
+- LangGraph checkpointer for resumable workflows.
+
 ### mock_bank_api/ (DEMO, separate service)
 `main.py` mounts `banks/sbi.py`, `pnb.py`, `hdfc.py`; `store.py` loads `data/seed_fdrs.json`. Each bank may return slightly different field names; `bank_verification_service` normalizes them to `BankVerifyResponse`. **Never call real bank APIs.**
 
@@ -126,7 +171,7 @@ Public Institution and AICTE Official applications enter their approval queues i
 | `components/fdr` | `FdrUploadForm`, `TrustMatrixTable`, `FdrDetailCard`, **`SplitViewer`**, `DiscrepancyList`, `RenewalRequestForm`, `MaturityCountdown` |
 | `components/refund` | `RefundForm`, `RefundDecisionPanel` |
 | `pages/auth` | `Login`, `MfaVerify` |
-| `pages/institution` | `InstitutionDashboard`, `UploadFdr`, `MyFdrs`, `RefundClaim` |
+| `pages/institution` | `InstitutionDashboard`, `UploadFdr`, `MyFdrs`, `RefundClaim`, **`InstitutionOperations`** (includes `InstitutionAssistant` drawer with AI avatar) |
 | `pages/bureau` / `pages/admin` | Official scrutiny pages and Admin account, registration and institution screens |
 | `routes/AppRoutes.jsx` | route table in the comment; wrap with `RoleGuard` |
 
