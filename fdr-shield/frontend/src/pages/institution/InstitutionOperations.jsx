@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { client } from '../../api/client';
+import AiAvatar from '../../components/ai/AiAvatar';
 import { EmptyState, ErrorState, LoadingState, LiveStatus, DataOriginBadge, useToast } from '../../components/common/PageStates';
 import StatusPill from '../../components/common/StatusPill';
 import { formatDate, formatINR } from '../../utils/format';
@@ -114,9 +115,89 @@ export function InstitutionNotifications(){
 }
 
 export function InstitutionAssistant(){
- const[open,setOpen]=useState(false),[message,setMessage]=useState(''),[items,setItems]=useState([]),[busy,setBusy]=useState(false),[error,setError]=useState(null);
+ const[open,setOpen]=useState(false),[message,setMessage]=useState(''),[items,setItems]=useState([]),[busy,setBusy]=useState(false),[error,setError]=useState(null),[conversationId,setConversationId]=useState(null);
  const opener=useRef(null),messageInput=useRef(null);
  useEffect(()=>{if(!open)return;messageInput.current?.focus();const onKey=e=>{if(e.key==='Escape')setOpen(false)};window.addEventListener('keydown',onKey);return()=>{window.removeEventListener('keydown',onKey);opener.current?.focus?.()}},[open]);
- async function send(e){e.preventDefault();if(!message.trim())return;const text=message.trim();setItems(x=>[...x,{role:'user',text}]);setMessage('');setBusy(true);setError(null);try{const{data}=await client.post('/institution/assistant/messages',{message:text});setItems(x=>[...x,{role:'assistant',text:data.reply,next_action:data.next_action}]);}catch(x){setError(x);}finally{setBusy(false)}}
- return <><button ref={opener} aria-label="Open institution assistance" onClick={()=>setOpen(true)} className="fixed bottom-5 right-5 z-30 rounded-full bg-indigo-950 px-5 py-3 font-semibold text-white shadow-lg">Ask assistant</button>{open&&<div className="fixed inset-0 z-40 flex justify-end bg-slate-950/30" onMouseDown={e=>e.target===e.currentTarget&&setOpen(false)}><aside role="dialog" aria-modal="true" aria-label="Institution assistance" className="flex h-full w-full max-w-lg flex-col bg-white shadow-2xl"><div className="flex items-center justify-between border-b p-4"><div><h2 className="font-bold">Institution assistant</h2><p className="text-xs text-slate-600">Case context is limited to your institution</p></div><button onClick={()=>setOpen(false)} aria-label="Close assistant" className="rounded border px-3 py-1">Close</button></div><div className="flex-1 space-y-3 overflow-auto p-4" aria-live="polite">{!items.length&&<p className="text-sm text-slate-600">Ask about case status, actions, discrepancies, deadlines, renewals, or release requirements.</p>}{items.map((m,i)=><article key={i} className={`rounded-lg p-3 ${m.role==='user'?'ml-8 bg-indigo-50':'mr-4 bg-slate-100'}`}><p className="whitespace-pre-wrap text-sm">{m.text}</p>{m.next_action&&<p className="mt-2 border-t pt-2 text-sm"><b>Next action:</b> {m.next_action}</p>}</article>)}{busy&&<p role="status">Assistant is checking your institution’s records…</p>}{error&&<ErrorState error={error} label="Assistant request failed"/>}</div><form onSubmit={send} className="flex gap-2 border-t p-4"><label className="sr-only" htmlFor="assistant-message">Message</label><input ref={messageInput} id="assistant-message" value={message} onChange={e=>setMessage(e.target.value)} className="min-w-0 flex-1 rounded-lg border p-3" placeholder="Ask about one of your FDRs"/><button disabled={busy||!message.trim()} className="rounded-lg bg-indigo-950 px-4 font-semibold text-white">Send</button></form></aside></div>}</>;
+ async function send(e){e.preventDefault();if(!message.trim())return;const text=message.trim();setItems(x=>[...x,{role:'user',text}]);setMessage('');setBusy(true);setError(null);try{const{data}=await client.post('/institution/assistant/messages',{message:text,conversation_id:conversationId});setConversationId(data.conversation_id||conversationId);setItems(x=>[...x,{role:'assistant',text:data.reply,next_action:data.next_action,citations:data.citations,execution_status:data.execution_status}]);}catch(x){setError(x);}finally{setBusy(false)}}
+ return (
+  <>
+   <button
+    ref={opener}
+    aria-label="Open institution assistance"
+    onClick={()=>setOpen(true)}
+    className="fixed bottom-5 right-5 z-30 rounded-full bg-indigo-950 px-5 py-3 font-semibold text-white shadow-lg"
+   >
+    Ask assistant
+   </button>
+   {open&&(
+    <div
+     className="fixed inset-0 z-40 flex justify-end bg-slate-950/30"
+     onMouseDown={e=>e.target===e.currentTarget&&setOpen(false)}
+    >
+     <aside
+      role="dialog"
+      aria-modal="true"
+      aria-label="Institution assistance"
+      className="flex h-full w-full max-w-lg flex-col bg-white shadow-2xl"
+     >
+      <div className="flex items-center justify-between border-b p-4">
+       <div>
+        <AiAvatar size="md" isActive={busy} className="mr-4" />
+        <div>
+         <h2 className="font-bold">Institution assistant</h2>
+         <p className="text-xs text-slate-600">Case context is limited to your institution</p>
+        </div>
+        <button
+         onClick={()=>setOpen(false)}
+         aria-label="Close assistant"
+         className="rounded border px-3 py-1"
+        >
+         Close
+        </button>
+       </div>
+      </div>
+      <div className="flex-1 space-y-3 overflow-auto p-4" aria-live="polite">
+       {!items.length&&(
+        <p className="text-sm text-slate-600">
+         Ask about case status, actions, discrepancies, deadlines, renewals, or release requirements.
+        </p>
+       )}
+       {items.map((m,i)=>(
+        <article
+         key={i}
+         className={`rounded-lg p-3 ${m.role==='user'?'ml-8 bg-indigo-50':'mr-4 bg-slate-100'}`}
+        >
+         <p className="whitespace-pre-wrap text-sm">{m.text}</p>
+         {m.next_action&&(
+          <p className="mt-2 border-t pt-2 text-sm">
+           <b>Next action:</b> {m.next_action}
+          </p>
+         )}
+        </article>
+       ))}
+       {busy&&<p role="status">Assistant is checking your institution’s records…</p>}
+       {error&&<ErrorState error={error} label="Assistant request failed" />}
+      </div>
+      <form onSubmit={send} className="flex gap-2 border-t p-4">
+       <label className="sr-only" htmlFor="assistant-message">Message</label>
+       <input
+        ref={messageInput}
+        id="assistant-message"
+        value={message}
+        onChange={e=>setMessage(e.target.value)}
+        className="min-w-0 flex-1 rounded-lg border p-3"
+        placeholder="Ask about one of your FDRs"
+       />
+       <button
+        disabled={busy||!message.trim()}
+        className="rounded-lg bg-indigo-950 px-4 font-semibold text-white"
+       >
+        Send
+       </button>
+      </form>
+     </aside>
+    </div>
+   )}
+  </>
+ );
 }

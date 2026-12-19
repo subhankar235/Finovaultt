@@ -1,0 +1,88 @@
+"""Agent 1 — Supervisor / Orchestrator Agent.
+
+Responsibilities:
+- Understand the user request
+- Inspect conversation context
+- Identify user intent
+- Determine the required outcome
+- Delegate work to appropriate specialized agents
+- Coordinate execution
+- Handle agent failures
+- Decide whether clarification is needed
+- Decide whether human approval is required
+- Produce a final response using verified evidence
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+from app.services.institution_agent.state import InstitutionAssistantState
+
+logger = logging.getLogger(__name__)
+
+
+async def supervisor_agent(state: InstitutionAssistantState) -> InstitutionAssistantState:
+    """Supervisor / Orchestrator Agent.
+
+    Routes the request through the appropriate agent pipeline and
+    coordinates the overall execution flow.
+    """
+    agent_trace: list[dict[str, Any]] = list(state.get('agent_trace', []))
+
+    user_message = state.get('user_message', '').strip()
+    if not user_message:
+        return {
+            **state,
+            'execution_status': 'error',
+            'errors': list(state.get('errors', [])) + ['Empty user message.'],
+            'agent_trace': agent_trace + [{
+                'agent': 'supervisor',
+                'step': 'input_validation',
+                'result': 'failed',
+                'reason': 'empty_message',
+            }],
+            'current_agent': 'supervisor',
+            'done': True,
+        }
+
+    agent_trace.append({
+        'agent': 'supervisor',
+        'step': 'request_received',
+        'result': 'accepted',
+        'message_length': len(user_message),
+    })
+
+    # Determine if this is a simple query or complex workflow
+    # Simple queries: greetings, general questions, policy lookups
+    # Complex workflows: multi-step actions, FDR operations, state changes
+
+    low = user_message.lower()
+    simple_keywords = {'hello', 'hi', 'help', 'what can you do', 'who are you', 'greeting'}
+    is_simple = any(k in low for k in simple_keywords) and len(user_message.split()) <= 5
+
+    if is_simple:
+        # Simple query - route directly to response generation
+        return {
+            **state,
+            'execution_plan': {'type': 'simple_query', 'requires_tools': False},
+            'current_agent': 'memory_conversation',
+            'agent_trace': agent_trace + [{
+                'agent': 'supervisor',
+                'step': 'routing_decision',
+                'result': 'simple_query',
+            }],
+        }
+
+    # Complex request - proceed through the full pipeline
+    return {
+        **state,
+        'execution_plan': {'type': 'complex_request', 'requires_tools': True},
+        'current_agent': 'intent_planning',
+        'agent_trace': agent_trace + [{
+            'agent': 'supervisor',
+            'step': 'routing_decision',
+            'result': 'complex_request',
+        }],
+    }

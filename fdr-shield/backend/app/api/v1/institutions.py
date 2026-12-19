@@ -51,9 +51,19 @@ async def assistant_messages(
     from app.services.rate_limit_service import enforce_rate_limit
     from app.core.config import get_settings
     await enforce_rate_limit('institution-assistant',f'{user.id}:{get_client_ip(request)}',get_settings().rate_limit_assistant_per_minute,60)
-    return await institution_assistant_service.process_institution_message(
-        session, user, body.message, body.fdr_ref
+    result = await institution_assistant_service.process_institution_message(
+        session, user, body.message, body.fdr_ref, body.conversation_id
     )
+    return {
+        'reply': result['reply'],
+        'tool_used': result.get('tool_used'),
+        'next_action': result.get('next_action'),
+        'fdr_ref': result.get('fdr_ref'),
+        'execution_status': result.get('execution_status'),
+        'citations': result.get('citations'),
+        'trace_id': result.get('trace_id'),
+        'conversation_id': result.get('conversation_id'),
+    }
 
 
 @router.get('/ml/recommendations')

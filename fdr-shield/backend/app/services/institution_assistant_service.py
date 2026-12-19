@@ -9,11 +9,16 @@ Provides:
 - 10.5: Guardrails: no authenticity claims ("this FDR is genuine"), no invented values
        ("not found in document" when missing).
 - 10.6: DAGMM anomaly surfaces only as "unusual pattern — review suggested", never rejection.
+
+This service now uses the dedicated Institutional AI Assistant LangGraph
+with independent INSTITUTION_* LLM configuration (separate from AICTE
+Command Center command_llm_* settings).
 """
 from __future__ import annotations
 from datetime import date, datetime, timedelta, timezone
 import json
 import re
+import uuid
 from typing import Any, Dict, List, Optional
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -25,9 +30,16 @@ from app.models.discrepancy import Discrepancy
 from app.models.fdr import FDR
 from app.models.workflow import CorrectionRequest, VerificationRun, WorkflowInstance, WorkflowNodeExecution
 from app.core.clock import business_today
-from app.services.llm_service import generate_grounded_reply
+import logging
+logger = logging.getLogger(__name__)
+from app.services.institution_agent.graph import run_institution_assistant_graph
+from app.services.institution_agent.state import InstitutionAssistantState
+from app.services.institution_llm_service import generate_institution_reply
 from app.services.rag_service import assemble_context
-from app.services.rag_service import assemble_context
+from app.services.institution_conversation import (
+    save_conversation_message,
+    get_conversation_messages,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -318,134 +330,138 @@ def enforce_guardrails(text: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Message Handler Pipeline
+# Message Handler Pipeline (LangGraph-based)
 # ---------------------------------------------------------------------------
 
-async def process_institution_message(session: AsyncSession, actor_user, message: str, fdr_ref: Optional[str] = None) -> dict:
-    """Step 10.1: POST /institution/assistant/messages handler."""
+async def process_institution_message(
+    session: AsyncSession,
+    actor_user,
+    message: str,
+    fdr_ref: Optional[str] = None,
+    conversation_id: Optional[str] = None,
+) -> dict:
+    """Step 10.1: POST /institution/assistant/messages handler.
+
+    Routes the message through the Institutional AI Assistant LangGraph
+    with dedicated institutional LLM configuration (separate from AICTE
+    Command Center credentials).
+
+    All state changes are audited via audit_service.record in the same
+    transaction where applicable.
+    """
     institution_id = actor_user.institution_id
     if not institution_id:
         raise PermissionDenied('User is not associated with an institution.')
 
-    raw = message.strip()
-    low = raw.casefold()
+    settings = get_settings()
+    trace_id = str(uuid.uuid4())
+    user_id = str(actor_user.id)
+    conv_id = conversation_id or str(uuid.uuid4())
 
-    # Extract FDR reference from message if not explicitly provided
-    if not fdr_ref:
-        m = re.search(r'\bFDR[-_ ]?[A-Za-z0-9-]+\b', raw, re.I)
-        if m:
-            fdr_ref = re.sub(r'\s+', '', m.group(0)).replace('_', '-')
+    # Save the user message to conversation history
+    await save_conversation_message(
+        user_id=actor_user.id,
+        conversation_id=conv_id,
+        role='user',
+        content=message,
+    )
 
-    tool_used = None
+    # Build initial state for the LangGraph
+    state: InstitutionAssistantState = {
+        'user_id': user_id,
+        'institution_id': str(institution_id),
+        'conversation_id': conv_id,
+        'trace_id': trace_id,
+        'user_message': message,
+        'fdr_ref': fdr_ref,
+        'conversation_history': [],
+        'intent': {},
+        'resolved_references': {},
+        'missing_information': [],
+        'execution_plan': {},
+        'discovered_tools': [],
+        'selected_tools': [],
+        'retrieved_documents': [],
+        'retrieved_records': [],
+        'evidence': [],
+        'pending_confirmation': None,
+        'human_approval': None,
+        'tool_execution_results': [],
+        'execution_status': 'pending',
+        'final_answer': '',
+        'citations': [],
+        'errors': [],
+        'agent_trace': [],
+        'current_agent': 'safety_validation',
+        'step_count': 0,
+        'max_steps': 10,
+        'done': False,
+        # Internal context passed to agents (not part of state schema)
+        '_actor_user': actor_user,
+        '_session': session,
+        '_ip': '',
+        '_user_agent': '',
+    }
+
+    # Run the LangGraph
+    try:
+        final_state = await run_institution_assistant_graph(state, thread_id=conv_id)
+    except Exception as exc:
+        logger.exception('LangGraph execution failed.')
+        final_state = state
+        final_state['errors'] = list(state.get('errors', [])) + [f'Graph execution failed: {str(exc)}']
+        final_state['execution_status'] = 'error'
+
+    # Extract results from final state
+    tool_results = final_state.get('tool_execution_results', [])
+    rag_context = {
+        'context': '',
+        'sources': final_state.get('citations', []),
+        'search_results': final_state.get('retrieved_documents', []),
+    }
+
+    # Generate the final answer using the dedicated institutional LLM
+    reply, source_tag = await generate_institution_reply(
+        question=message,
+        tool_results=tool_results,
+        rag_context=rag_context,
+        conversation_history=final_state.get('conversation_history', []),
+    )
+
+    # Apply guardrails
+    reply = enforce_guardrails(reply)
+
+    # Extract next_action from tool results
     next_action = None
-    reply = ""
+    for result in tool_results:
+        data = result.get('data', {})
+        if isinstance(data, dict) and data.get('next_action'):
+            next_action = data['next_action']
+            break
 
-    # Route request to appropriate institution tool
-    if 'deadline' in low or 'due date' in low or 'when' in low and 'expire' in low:
-        tool_used = 'get_deadlines'
-        res = await get_deadlines(session, institution_id)
-        if res['total_deadlines'] == 0:
-            reply = "You currently have no upcoming deadlines or open correction requests within the next 90 days."
-        else:
-            lines = [f"• {d['fdr_number']}{' [SYNTHETIC DEMO]' if d.get('is_synthetic') else ''} ({d['type']}): Due on {d['due_date']} — {d['action']}" for d in res['deadlines']]
-            reply = f"Here are your upcoming deadlines:\n" + "\n".join(lines)
+    # Save assistant response to conversation history
+    await save_conversation_message(
+        user_id=actor_user.id,
+        conversation_id=conv_id,
+        role='assistant',
+        content=reply,
+        metadata={
+            'source_tag': source_tag,
+            'tool_used': final_state.get('intent', {}).get('name'),
+            'execution_status': final_state.get('execution_status'),
+        },
+    )
 
-    elif 'discrepanc' in low or 'mismatch' in low or 'why' in low and 'correction' in low:
-        tool_used = 'explain_discrepancy'
-        if fdr_ref:
-            res = await explain_discrepancy(session, institution_id, fdr_ref)
-            if not res['found']:
-                reply = res['message']
-            elif not res['discrepancies']:
-                reply = f"No discrepancies are flagged for {fdr_ref}. The document details match declared values."
-            else:
-                disc_text = "\n".join([f"• Field '{d['field']}': Declared was '{d['declared_value']}' but scan showed '{d['extracted_value']}' (Severity: {d['severity']})" for d in res['discrepancies']])
-                origin_note=' This is synthetic demo data, not a real institution record.' if res.get('is_synthetic') is True else ''
-                reply = f"Discrepancies found for {fdr_ref}.{origin_note}\n{disc_text}\n\nCorrection instruction: {res['correction_instructions']}"
-        else:
-            reply = "Please specify an FDR number (e.g. FDR-1024) to explain its discrepancies."
-
-    elif 'action' in low or 'next step' in low or 'what' in low and 'do' in low or 'status' in low or 'state' in low:
-        tool_used = 'get_case_state'
-        if fdr_ref:
-            res = await get_case_state(session, institution_id, fdr_ref)
-            if not res['found']:
-                reply = res['message']
-            else:
-                next_action = res['next_action']
-                reply = (
-                    f"Status for {res['fdr_number']}:\n"
-                    f"• Data origin: {'SYNTHETIC DEMO — not a real institution record' if res.get('is_synthetic') is True else 'Institution record' if res.get('is_synthetic') is False else 'Origin unclassified'}\n"
-                    f"• Lifecycle State: {res['lifecycle_state']}\n"
-                    f"• Bank: {res['bank_name']}\n"
-                    f"• Amount: INR {res['amount']}\n"
-                    f"• Maturity Date: {res['maturity_date']}\n\n"
-                    f"Recommended next action: {next_action}"
-                )
-        else:
-            tool_used = 'list_required_actions'
-            res = await list_required_actions(session, institution_id)
-            if res['action_count'] == 0:
-                reply = "All your submitted FDRs are in order. No action is currently required from your institution."
-            else:
-                lines = [f"• {a['fdr_number']}{' [SYNTHETIC DEMO]' if a.get('is_synthetic') else ''} ({a['lifecycle_state']}): {a['required_action']}" for a in res['required_actions']]
-                reply = f"The following cases require your attention:\n" + "\n".join(lines)
-
-    elif 'renewal' in low or 'renew' in low:
-        tool_used = 'get_renewal_requirements'
-        reqs = get_renewal_requirements()
-        reply = (
-            f"{reqs['policy_summary']}\n\n"
-            f"Requirements:\n" + "\n".join([f"• {r}" for r in reqs['requirements']]) +
-            f"\n\nHow to submit: {reqs['procedure']}"
-        )
-
-    elif 'release' in low or 'refund' in low:
-        tool_used = 'get_release_requirements'
-        reqs = get_release_requirements()
-        reply = (
-            f"{reqs['policy_summary']}\n\n"
-            f"Requirements:\n" + "\n".join([f"• {r}" for r in reqs['requirements']]) +
-            f"\n\nProcedure: {reqs['procedure']}"
-        )
-
-    else:
-        # General guidance
-        tool_used = 'list_required_actions'
-        res = await list_required_actions(session, institution_id)
-        reply = (
-            "I am your AICTE Institution Assistance Agent. I can help you track case states, "
-            "explain document discrepancies, view upcoming renewal/correction deadlines, "
-            "and guide you through renewal and release requirements. How can I assist with your FDRs today?"
-        )
-
-    # Ask the configured LLM to phrase a grounded answer from server-derived tool
-    # results, augmented with RAG context from verified documents.
-    if get_settings().command_llm_enabled:
-        try:
-            rag_context = await assemble_context(
-                session,
-                query_text=raw,
-                institution_id=institution_id,
-                top_k=5,
-            )
-            sanitized_reply = await generate_grounded_reply(
-                raw, tool_used,
-                res if 'res' in locals() else reqs,
-                reply,
-                rag_context=rag_context,
-            )
-        except Exception:
-            sanitized_reply = reply
-    else:
-        sanitized_reply = reply
-
-    # Apply guardrails to both generated and deterministic replies.
-    sanitized_reply = enforce_guardrails(sanitized_reply)
+    # Extract FDR ref from resolved references
+    resolved_fdr_ref = final_state.get('resolved_references', {}).get('fdr_ref') or fdr_ref
 
     return {
-        'reply': sanitized_reply,
-        'tool_used': tool_used,
+        'reply': reply,
+        'tool_used': final_state.get('intent', {}).get('name'),
         'next_action': next_action,
-        'fdr_ref': fdr_ref,
+        'fdr_ref': resolved_fdr_ref,
+        'execution_status': final_state.get('execution_status'),
+        'citations': final_state.get('citations', []),
+        'trace_id': trace_id,
+        'conversation_id': conv_id,
     }

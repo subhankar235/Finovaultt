@@ -522,3 +522,36 @@
 .app-shell table thead { background-color: #f1f5fa !important; color: #526173; }
 .app-shell table tbody tr:hover { background-color: var(--brand-primary-wash); }
 .app-shell input:focus, .app-shell select:focus, .app-shell textarea:focus { border-color: var(--brand-primary-dark); --tw-ring-color: rgb(49 130 246 / .18); }
+
+.ai-avatar-container {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ai-avatar-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ai-avatar-wrap.ai-avatar-glow {
+  box-shadow: 0 0 20px rgba(0, 185, 213, 0.6);
+}
+
+.ai-avatar-wrap.ai-avatar-glow.animate-float {
+  animation: ai-float 3s ease-in-out infinite;
+}
+
+@keyframes ai-float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-8px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ai-avatar-wrap.animate-float {
+    animation: none;
+  }
+}
