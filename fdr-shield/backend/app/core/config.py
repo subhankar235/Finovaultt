@@ -85,6 +85,7 @@ class Settings(BaseSettings):
     # Demo-only toggle: reports anomaly detection as available in ML governance.
     # Set ML_ANOMALY_DEMO=true for presentations; leave false (default) in real deployments.
     ml_anomaly_demo: bool = False
+    google_client_id: str = ''
 
     @model_validator(mode='after')
     def validate_production_secrets(self):

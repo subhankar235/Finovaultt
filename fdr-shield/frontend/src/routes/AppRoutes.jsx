@@ -8,6 +8,7 @@ import AdminDeliveryMonitor from '../pages/admin/AdminDeliveryMonitor';
 import PublicLandingPage from '../pages/PublicLandingPage';
 import BrandHeader from '../components/layout/BrandHeader';
 import VerifyNotificationEmail from '../pages/auth/VerifyNotificationEmail';
+import BureauRenewals from '../pages/bureau/BureauRenewals';
 
 const Login = lazy(() => import('../pages/auth/Login')),
   Mfa = lazy(() => import('../pages/auth/MfaVerify')),
@@ -22,7 +23,8 @@ const Login = lazy(() => import('../pages/auth/Login')),
   Disc = lazy(() => import('../pages/bureau/DiscrepancyBoard')),
   Inst = lazy(() => import('../pages/bureau/InstitutionsList')),
   Audit = lazy(() => import('../pages/bureau/AuditLogs')),
-  BureauRefunds = lazy(() => import('../pages/bureau/BureauRefunds'));
+  BureauRefunds = lazy(() => import('../pages/bureau/BureauRefunds')),
+  BureauRenewalsPage = lazy(() => import('../pages/bureau/BureauRenewals'));
 const WorkflowControlRoom = lazy(() => import('../pages/bureau/WorkflowControlRoom')),
   WorkflowExecution = lazy(() => import('../pages/bureau/WorkflowExecution')),
   ExceptionInbox = lazy(() => import('../pages/bureau/ExceptionInbox')),
@@ -48,7 +50,7 @@ function InstitutionRoutes() {
 }
 
 function OfficialRoutes() {
-  return <RoleGuard roles={['aicte_official']}><Routes><Route index element={<BD/>}/><Route path="queue" element={<Queue/>}/><Route path="registrations" element={<InstitutionRegistrations/>}/><Route path="scrutiny" element={<Navigate to="/official/queue" replace/>}/><Route path="scrutiny/:id" element={<Split/>}/><Route path="review/:id" element={<Split/>}/><Route path="discrepancies" element={<Disc/>}/><Route path="refunds" element={<BureauRefunds/>}/><Route path="approvals" element={<ApprovalQueue/>}/><Route path="institutions" element={<Inst/>}/><Route path="audit" element={<Audit/>}/><Route path="command" element={<CommandCenter/>}/><Route path="command/results/:id" element={<CommandResult/>}/><Route path="control-room" element={<WorkflowControlRoom/>}/><Route path="workflows" element={<WorkflowControlRoom/>}/><Route path="workflows/:id" element={<WorkflowExecution/>}/><Route path="exceptions" element={<ExceptionInbox/>}/><Route path="*" element={<Navigate to="/official" replace/>}/></Routes></RoleGuard>;
+  return <RoleGuard roles={['aicte_official']}><Routes><Route index element={<BD/>}/><Route path="queue" element={<Queue/>}/><Route path="registrations" element={<InstitutionRegistrations/>}/><Route path="scrutiny" element={<Navigate to="/official/queue" replace/>}/><Route path="scrutiny/:id" element={<Split/>}/><Route path="review/:id" element={<Split/>}/><Route path="discrepancies" element={<Disc/>}/><Route path="refunds" element={<BureauRefunds/>}/><Route path="renewals" element={<BureauRenewalsPage/>}/><Route path="approvals" element={<ApprovalQueue/>}/><Route path="institutions" element={<Inst/>}/><Route path="audit" element={<Audit/>}/><Route path="command" element={<CommandCenter/>}/><Route path="command/results/:id" element={<CommandResult/>}/><Route path="control-room" element={<WorkflowControlRoom/>}/><Route path="workflows" element={<WorkflowControlRoom/>}/><Route path="workflows/:id" element={<WorkflowExecution/>}/><Route path="exceptions" element={<ExceptionInbox/>}/><Route path="*" element={<Navigate to="/official" replace/>}/></Routes></RoleGuard>;
 }
 
 function AdminRoutes() {

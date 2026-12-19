@@ -1,0 +1,26 @@
+........................................................................ [ 27%]
+....................................................................s... [ 54%]
+........................................................................ [ 81%]
+..................................................                       [100%]
+============================== warnings summary ===============================
+..\..\..\..\AppData\Roaming\Python\Python313\site-packages\starlette\testclient.py:40
+  C:\Users\subhankar nath\AppData\Roaming\Python\Python313\site-packages\starlette\testclient.py:40: DeprecationWarning: The anyio.abc.BlockingPortal alias is deprecated, use anyio.from_thread.BlockingPortal instead.
+    _PortalFactoryType = typing.Callable[[], typing.ContextManager[anyio.abc.BlockingPortal]]
+
+..\..\..\..\AppData\Roaming\Python\Python313\site-packages\langgraph\checkpoint\base\__init__.py:18
+  C:\Users\subhankar nath\AppData\Roaming\Python\Python313\site-packages\langgraph\checkpoint\base\__init__.py:18: LangChainPendingDeprecationWarning: The default value of `allowed_objects` will change in a future version. Pass an explicit value (e.g., allowed_objects='messages' or allowed_objects='core') to suppress this warning.
+    from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
+
+tests/test_auth.py: 4 warnings
+tests/test_auth_lifecycle.py: 27 warnings
+  C:\Users\subhankar nath\AppData\Roaming\Python\Python313\site-packages\jose\jwt.py:311: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    now = timegm(datetime.utcnow().utctimetuple())
+
+tests/test_auth_lifecycle.py::test_legacy_unverified_application_is_reviewable_and_old_token_cannot_revoke_approval
+  C:\Users\subhankar nath\AppData\Roaming\Python\Python313\site-packages\anyio\_backends\_asyncio.py:1142: RuntimeWarning: coroutine 'send_email' was never awaited
+    del item, context, func, args, future, cancel_scope
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+265 passed, 1 skipped, 1 deselected, 34 warnings in 136.48s (0:02:16)
