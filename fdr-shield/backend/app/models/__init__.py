@@ -16,3 +16,10 @@ from .audit_log import AuditChainHead
 from .ml import MLModelVersion, MLDemoSample, MLPrediction, MLOperationsSnapshot, MLTrainingJob
 from .agent_memory import AgentPreference, AgentFeedback
 from .notification_preference import NotificationEmailPreference
+from .renewal import RenewalRequest, FDRAlertOccurrence, NotificationReadState
+# UserIdentity is created by migration 0035_google_user_identities;
+# it is intentionally not imported here to avoid conflicts with
+# Base.metadata.create_all() used in tests.
+# RAGDocument and RAGDocumentChunk are created by migration 0037_rag_vector_search;
+# they are imported directly in rag_service.py rather than here to avoid
+# Base.metadata.create_all() conflicts with existing migration-created tables.

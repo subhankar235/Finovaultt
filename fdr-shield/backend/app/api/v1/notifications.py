@@ -7,7 +7,7 @@ from app.services import notification_service, fdr_service
 from app.core.enums import AlertStage
 from fastapi import HTTPException
 import asyncio
-from sqlalchemy import select
+from sqlalchemy import select, func
 from app.models.notification import Notification
 from app.models.fdr import FDR
 from app.models.workflow import NotificationDeliveryAttempt, OutboxEvent
@@ -16,6 +16,7 @@ from app.services.audit_service import record
 from datetime import datetime, timezone
 from app.schemas.agent_memory import NotificationEmailPreferenceIn, NotificationEmailVerifyIn
 from app.services import notification_email_preference_service as email_preference_service
+from app.models.renewal import NotificationReadState
 
 router = APIRouter()
 
@@ -134,3 +135,65 @@ async def retry_notification(notification_id: int, idempotency_key: str = Header
         {'outbox_status':[original_status,'queued'],'retry_operator':[None,user.id],'idempotency_key':[None,idempotency_key]},
         institution_id=fdr.institution_id if fdr else None)
     return {'queued':True,'notification_id':notification.id}
+
+
+@router.post('/{notification_id}/read')
+async def mark_notification_read(
+    notification_id: int,
+    session=Depends(get_session),
+    user=Depends(get_current_user),
+):
+    """Mark a notification as read for the current user."""
+    notification = await session.get(Notification, notification_id)
+    if not notification:
+        raise HTTPException(404, 'Notification not found')
+    # Institution users can only read their own notifications
+    if user.role == 'institution':
+        fdr = await session.get(FDR, notification.fdr_id)
+        if not fdr or fdr.institution_id != user.institution_id:
+            raise HTTPException(404, 'Notification not found')
+    await notification_service.mark_notification_read(session, user.id, notification_id)
+    return {'marked_read': True, 'notification_id': notification_id}
+
+
+@router.post('/read-all')
+async def mark_all_notifications_read(
+    session=Depends(get_session),
+    user=Depends(get_current_user),
+):
+    """Mark all unread notifications as read for the current user."""
+    from app.models.renewal import NotificationReadState
+    # Get all unread notification IDs for this user
+    query = select(Notification.id).join(FDR)
+    if user.role == 'institution':
+        query = query.where(FDR.institution_id == user.institution_id)
+    # Exclude already-read
+    query = query.outerjoin(
+        NotificationReadState,
+        (NotificationReadState.notification_id == Notification.id)
+        & (NotificationReadState.user_id == user.id),
+    ).where(NotificationReadState.id.is_(None))
+    unread_ids = list(await session.scalars(query))
+    for nid in unread_ids:
+        session.add(NotificationReadState(user_id=user.id, notification_id=nid))
+    await session.commit()
+    return {'marked_read': len(unread_ids)}
+
+
+@router.get('/unread-count')
+async def get_unread_count(
+    session=Depends(get_session),
+    user=Depends(get_current_user),
+):
+    """Get count of unread notifications for the current user."""
+    from app.models.renewal import NotificationReadState
+    query = select(func.count(Notification.id)).join(FDR)
+    if user.role == 'institution':
+        query = query.where(FDR.institution_id == user.institution_id)
+    query = query.outerjoin(
+        NotificationReadState,
+        (NotificationReadState.notification_id == Notification.id)
+        & (NotificationReadState.user_id == user.id),
+    ).where(NotificationReadState.id.is_(None))
+    count = await session.scalar(query)
+    return {'unread_count': int(count or 0)}

@@ -101,6 +101,14 @@ async def sync_legacy_status(session: AsyncSession, fdr: FDR, *, actor_id: int |
     lifecycle = lifecycle_override or LEGACY_STATUS_TO_LIFECYCLE.get(fdr.status, LifecycleState.SUBMITTED.value)
     instance = await get_or_create_workflow(session, fdr)
     if event_type == 'OFFICIAL_FDR_DECISION':
+        # If the workflow has not started yet (e.g. Celery worker has not processed
+        # the submission), move it to WAITING_HUMAN first so the official decision
+        # transition (OFFICIAL_APPROVED / OFFICIAL_REQUESTED_CORRECTION) is valid.
+        if instance.execution_state == ExecutionState.NOT_STARTED.value:
+            lifecycle, instance.execution_state = workflow_transition(
+                instance, 'OFFICIAL_REVIEW_STARTED', actor_role='aicte_official')
+            instance.current_node = None
+            instance.worker_lease_until = None
         transition_event = 'OFFICIAL_APPROVED' if fdr.status == FDRStatus.VERIFIED.value else 'OFFICIAL_REQUESTED_CORRECTION'
         lifecycle, instance.execution_state = workflow_transition(instance, transition_event, actor_role='aicte_official')
         instance.completed_at = None

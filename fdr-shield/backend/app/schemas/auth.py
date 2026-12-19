@@ -112,3 +112,15 @@ class AdminUserOut(BaseModel):
     status: str
     must_change_password: bool
     failed_login_count: int
+
+
+class GoogleAuthRequest(BaseModel):
+    id_token: str = Field(min_length=10, max_length=8192)
+    portal: Literal['institution', 'official', 'admin']
+
+
+class GoogleAuthResponse(BaseModel):
+    mfa_required: bool = False
+    user: dict
+    csrf_token: str | None = None
+    provider: str | None = None

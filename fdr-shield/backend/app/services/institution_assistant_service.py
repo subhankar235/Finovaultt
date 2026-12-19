@@ -26,6 +26,8 @@ from app.models.fdr import FDR
 from app.models.workflow import CorrectionRequest, VerificationRun, WorkflowInstance, WorkflowNodeExecution
 from app.core.clock import business_today
 from app.services.llm_service import generate_grounded_reply
+from app.services.rag_service import assemble_context
+from app.services.rag_service import assemble_context
 
 
 # ---------------------------------------------------------------------------
@@ -418,10 +420,21 @@ async def process_institution_message(session: AsyncSession, actor_user, message
         )
 
     # Ask the configured LLM to phrase a grounded answer from server-derived tool
-    # results. If the provider is unavailable, keep the deterministic reply.
+    # results, augmented with RAG context from verified documents.
     if get_settings().command_llm_enabled:
         try:
-            sanitized_reply = await generate_grounded_reply(raw, tool_used, res if 'res' in locals() else reqs, reply)
+            rag_context = await assemble_context(
+                session,
+                query_text=raw,
+                institution_id=institution_id,
+                top_k=5,
+            )
+            sanitized_reply = await generate_grounded_reply(
+                raw, tool_used,
+                res if 'res' in locals() else reqs,
+                reply,
+                rag_context=rag_context,
+            )
         except Exception:
             sanitized_reply = reply
     else:

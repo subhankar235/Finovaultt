@@ -31,6 +31,7 @@ class VerificationTokenError(Exception):
 def register_exception_handlers(app: FastAPI) -> None:
     from fastapi.responses import JSONResponse
     from starlette import status
+    from app.services.google_auth_service import GoogleAuthError
 
     async def verification_token_handler(request, exc: VerificationTokenError):
         return JSONResponse(status_code=409, content={'error': {
@@ -60,6 +61,15 @@ def register_exception_handlers(app: FastAPI) -> None:
             return JSONResponse(status_code=code,content={'error':error.__name__,'detail':str(exc),
                 'request_id':getattr(request.state,'request_id',None)})
         app.add_exception_handler(error,handler)
+
+    async def google_auth_error_handler(request, exc: GoogleAuthError):
+        return JSONResponse(status_code=401, content={'error': {
+            'code': exc.code,
+            'message': str(exc),
+            'details': exc.details,
+            'request_id': getattr(request.state, 'request_id', None),
+        }})
+    app.add_exception_handler(GoogleAuthError, google_auth_error_handler)
 
     async def account_status_handler(request, exc: AccountStatusError):
         return JSONResponse(status_code=403, content={'error': {
