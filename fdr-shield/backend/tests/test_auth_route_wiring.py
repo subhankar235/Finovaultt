@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+import socket
 
 from fastapi.testclient import TestClient
 from starlette.routing import Match
@@ -38,3 +39,23 @@ def test_exception_stream_static_route_is_not_parsed_as_workflow_id():
     client = TestClient(app)
     response = client.get('/api/v1/workflows/exceptions/stream')
     assert response.status_code == 401
+
+
+def test_liveness_and_database_readiness_are_separate(monkeypatch):
+    import app.main as main
+
+    async def database_ok():
+        return None
+
+    monkeypatch.setattr(main, 'check_database', database_ok)
+    client = TestClient(main.create_app())
+    assert client.get('/health').status_code == 200
+    assert client.get('/health/ready').status_code == 200
+
+    async def database_failed():
+        raise socket.gaierror('DNS failed')
+
+    monkeypatch.setattr(main, 'check_database', database_failed)
+    response = client.get('/health/database')
+    assert response.status_code == 503
+    assert response.json()['database']['category'] == 'dns'

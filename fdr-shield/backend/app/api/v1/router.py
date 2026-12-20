@@ -1,7 +1,7 @@
 """Aggregates all v1 routers."""
 
 from fastapi import APIRouter
-from . import auth, admin, institutions, fdrs, documents, verification, notifications, refunds, renewals, dashboard, audit, workflows, commands, schedules, google_auth, rag
+from . import auth, admin, institutions, fdrs, documents, verification, notifications, refunds, renewals, dashboard, audit, workflows, commands, schedules, google_auth, rag, operations
 
 
 api_router = APIRouter()
@@ -20,5 +20,6 @@ api_router.include_router(notifications.router,prefix='/notifications',tags=['no
 api_router.include_router(refunds.router,prefix='/refunds',tags=['refunds'])
 api_router.include_router(renewals.router,prefix='/renewals',tags=['renewals'])
 api_router.include_router(rag.router,prefix='/rag',tags=['rag'])
+api_router.include_router(operations.router,prefix='/operations',tags=['operations'])
 api_router.include_router(dashboard.router,prefix='/dashboard',tags=['dashboard'])
 api_router.include_router(audit.router,prefix='/audit',tags=['audit'])

@@ -5,6 +5,8 @@ import { InstitutionRegister, OfficialRegister, VerifyEmailPage, AcceptInvitePag
 import AdminAccounts from '../pages/admin/AdminAccounts';
 import AdminInstitutions from '../pages/admin/AdminInstitutions';
 import AdminDeliveryMonitor from '../pages/admin/AdminDeliveryMonitor';
+import OperationAgentDashboard from '../pages/admin/OperationAgentDashboard';
+import OperationDetail from '../pages/admin/OperationDetail';
 import PublicLandingPage from '../pages/PublicLandingPage';
 import BrandHeader from '../components/layout/BrandHeader';
 import VerifyNotificationEmail from '../pages/auth/VerifyNotificationEmail';
@@ -54,7 +56,7 @@ function OfficialRoutes() {
 }
 
 function AdminRoutes() {
-  return <RoleGuard roles={['admin']}><Routes><Route index element={<AdminDashboard/>}/><Route path="dashboard" element={<AdminDashboard/>}/><Route path="users" element={<AdminAccounts/>}/><Route path="roles" element={<AdminRoles/>}/><Route path="registrations" element={<AdminAccounts registrations/>}/><Route path="official-registrations" element={<AdminAccounts registrations officialRegistrations/>}/><Route path="institutions" element={<AdminInstitutions/>}/><Route path="notifications" element={<AdminDeliveryMonitor/>}/><Route path="alerts" element={<AdminAlerts/>}/><Route path="jobs" element={<AdminJobs/>}/><Route path="health" element={<AdminHealth/>}/><Route path="rules" element={<AdminRules/>}/><Route path="ml" element={<MLGovernance/>}/><Route path="ops-agent" element={<AdminOpsAgent/>}/><Route path="command" element={<CommandCenter adminMode/>}/><Route path="command/results/:id" element={<CommandResult/>}/><Route path="audit" element={<Audit/>}/><Route path="*" element={<Navigate to="/admin" replace/>}/></Routes></RoleGuard>;
+  return <RoleGuard roles={['admin']}><Routes><Route index element={<AdminDashboard/>}/><Route path="dashboard" element={<AdminDashboard/>}/><Route path="users" element={<AdminAccounts/>}/><Route path="roles" element={<AdminRoles/>}/><Route path="registrations" element={<AdminAccounts registrations/>}/><Route path="official-registrations" element={<AdminAccounts registrations officialRegistrations/>}/><Route path="institutions" element={<AdminInstitutions/>}/><Route path="notifications" element={<AdminDeliveryMonitor/>}/><Route path="alerts" element={<AdminAlerts/>}/><Route path="jobs" element={<AdminJobs/>}/><Route path="health" element={<AdminHealth/>}/><Route path="rules" element={<AdminRules/>}/><Route path="ml" element={<MLGovernance/>}/><Route path="ops-agent" element={<AdminOpsAgent/>}/><Route path="operations" element={<OperationAgentDashboard/>}/><Route path="operations/:operationId" element={<OperationDetail/>}/><Route path="command" element={<CommandCenter adminMode/>}/><Route path="command/results/:id" element={<CommandResult/>}/><Route path="audit" element={<Audit/>}/><Route path="*" element={<Navigate to="/admin" replace/>}/></Routes></RoleGuard>;
 }
 
 function LegacyBureauRoutes() {

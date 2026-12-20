@@ -110,3 +110,48 @@ class AlertStage(str, Enum):
     T_30 = 'T-30'
     T_0 = 'T-0'
     ESCALATED = 'escalated'
+
+
+# ---------------------------------------------------------------------------
+# Operation Agent enums
+# ---------------------------------------------------------------------------
+
+
+class OperationStatus(str, Enum):
+    CREATED = 'created'
+    INVESTIGATING = 'investigating'
+    DIAGNOSING = 'diagnosing'
+    PLANNING = 'planning'
+    AWAITING_APPROVAL = 'awaiting_approval'
+    APPROVED = 'approved'
+    EXECUTING = 'executing'
+    VERIFYING = 'verifying'
+    RESOLVED = 'resolved'
+    PARTIALLY_RESOLVED = 'partially_resolved'
+    FAILED = 'failed'
+    ESCALATED = 'escalated'
+    CANCELLED = 'cancelled'
+
+
+class OperationRiskLevel(str, Enum):
+    READ_ONLY = 'read_only'
+    LOW = 'low'
+    MEDIUM = 'medium'
+    HIGH = 'high'
+
+
+class OperationStepStatus(str, Enum):
+    PENDING = 'pending'
+    RUNNING = 'running'
+    SUCCEEDED = 'succeeded'
+    FAILED = 'failed'
+    SKIPPED = 'skipped'
+    BLOCKED = 'blocked'
+
+
+class ApprovalDecision(str, Enum):
+    PENDING = 'pending'
+    APPROVED = 'approved'
+    REJECTED = 'rejected'
+    EXPIRED = 'expired'
+

@@ -2,6 +2,8 @@ from functools import lru_cache
 from pathlib import Path
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from pydantic import model_validator
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError
 from cryptography.fernet import Fernet
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -9,6 +11,11 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=Path(__file__).resolve().parents[2] / '.env', extra='ignore')
     app_env: str = 'dev'
     database_url: str = 'postgresql+asyncpg://fdr:fdr@localhost:5432/fdrshield'
+    database_connect_timeout: float = 10
+    database_pool_size: int = 5
+    database_max_overflow: int = 10
+    database_pool_timeout: float = 30
+    database_pool_recycle: int = 1800
     redis_url: str = 'redis://localhost:6379/0'
     jwt_secret: str = ''
     jwt_algorithm: str = 'HS256'
@@ -108,6 +115,33 @@ class Settings(BaseSettings):
 
     @model_validator(mode='after')
     def validate_production_secrets(self):
+        database_url = self.database_url.strip()
+        try:
+            database = make_url(database_url)
+        except ArgumentError as exc:
+            raise ValueError('DATABASE_URL must be a valid PostgreSQL asyncpg URL.') from exc
+        if database.drivername not in {'postgresql+asyncpg', 'sqlite+aiosqlite'}:
+            raise ValueError('DATABASE_URL must use postgresql+asyncpg or sqlite+aiosqlite.')
+        if database.drivername == 'sqlite+aiosqlite':
+            if self.app_env.lower() not in {'dev', 'development', 'test'}:
+                raise ValueError('SQLite DATABASE_URL is allowed only in development or test.')
+            if not database.database:
+                raise ValueError('SQLite DATABASE_URL must include a database path.')
+        else:
+            if not database.host or not database.username or database.password is None or not database.database:
+                raise ValueError('DATABASE_URL must include host, username, password and database name.')
+            if database.host != database.host.strip() or database.username != database.username.strip():
+                raise ValueError('DATABASE_URL host and username must not contain surrounding whitespace.')
+            placeholders = {'host', 'user', 'username', 'password', 'dbname'}
+            marker_values = ('replace', 'change_me', 'generate_a_secret')
+            values = (database.host.casefold(), database.username.casefold(),
+                      database.password.casefold(), database.database.casefold())
+            if (any(value in placeholders for value in values) or
+                    any(marker in value for value in values for marker in marker_values)):
+                raise ValueError('DATABASE_URL contains placeholder connection values.')
+            if database.port is not None and not 1 <= database.port <= 65535:
+                raise ValueError('DATABASE_URL port must be between 1 and 65535.')
+        self.database_url = database_url
         self.email_provider = self.email_provider.strip().lower()
         if self.email_provider not in {'smtp', 'resend'}:
             raise ValueError('EMAIL_PROVIDER must be smtp or resend.')

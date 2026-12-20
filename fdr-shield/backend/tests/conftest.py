@@ -4,4 +4,7 @@ import os
 # Never let developer .env credentials trigger real provider traffic during pytest.
 os.environ['COMMAND_LLM_ENABLED'] = 'false'
 os.environ['OCR_ENGINE'] = 'disabled'
+os.environ['INSTITUTION_GROQ_API_KEY'] = ''
 os.environ.setdefault('JWT_SECRET', 'test-only-signing-secret-not-for-deployment-98f1')
+os.environ.setdefault('DATABASE_URL',
+    'postgresql+asyncpg://test:test@localhost:5432/test')
