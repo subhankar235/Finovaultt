@@ -10,7 +10,7 @@ from typing import Optional
 
 from sqlalchemy import (
     Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer,
-    String, Text, UniqueConstraint,
+    JSON, String, Text, UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -82,6 +82,7 @@ class Operation(Base):
     # Incident reference
     incident_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True, index=True)
     incident_severity: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    incident_description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
     # Initiator
     initiator_id: Mapped[int] = mapped_column(ForeignKey('users.id'), nullable=False, index=True)

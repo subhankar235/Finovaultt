@@ -46,6 +46,7 @@ def upgrade() -> None:
             sa.Column('operation_id', sa.String(length=64), nullable=False),
             sa.Column('incident_id', sa.String(length=128), nullable=True),
             sa.Column('incident_severity', sa.String(length=32), nullable=True),
+            sa.Column('incident_description', sa.Text(), nullable=True),
             sa.Column('initiator_id', sa.Integer(), nullable=False),
             sa.Column('initiator_type', sa.String(length=32), nullable=False),
             sa.Column('status', sa.String(length=32), nullable=False,

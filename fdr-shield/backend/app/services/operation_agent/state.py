@@ -63,3 +63,9 @@ class OperationAgentState(TypedDict, total=False):
     step_count: int
     max_steps: int
     done: bool
+
+    # Internal context passed to agents (not serialized in checkpoints)
+    _actor_user: Any
+    _session: Any
+    _ip: str
+    _user_agent: str
