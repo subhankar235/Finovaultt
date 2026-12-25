@@ -126,6 +126,7 @@ async def ingest_document(
     section_name: Optional[str] = None,
     chunk_size: int = DEFAULT_CHUNK_SIZE,
     chunk_overlap: int = DEFAULT_CHUNK_OVERLAP,
+    access_scope: Optional[str] = None,
 ) -> RAGDocument:
     """Ingest a document into the RAG system.
 
@@ -165,7 +166,7 @@ async def ingest_document(
         embedding_model=embedding_model,
         embedding_version=getattr(settings, 'embedding_model_version', '1.0'),
         processing_status='processing',
-        access_scope='institution' if institution_id else 'aicte',
+        access_scope=access_scope or ('institution' if institution_id else 'aicte'),
     )
     session.add(document)
     await session.flush()

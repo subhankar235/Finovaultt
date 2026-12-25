@@ -13,6 +13,7 @@ practical and does not touch existing production data.
 from alembic import op
 import sqlalchemy as sa
 from sqlalchemy import inspect
+from pgvector.sqlalchemy import Vector
 
 revision = '0037_rag_vector_search'
 down_revision = '0036_renewal_alerts_notifications'
@@ -90,7 +91,7 @@ def upgrade() -> None:
             sa.Column('chunk_index', sa.Integer(), nullable=False),
             sa.Column('content', sa.Text(), nullable=False),
             sa.Column('content_hash', sa.String(length=64), nullable=False),
-            sa.Column('embedding', sa.Vector(384), nullable=False),
+            sa.Column('embedding', Vector(384), nullable=False),
             sa.Column('embedding_model', sa.String(length=100), nullable=False),
             sa.Column('page_number', sa.Integer(), nullable=True),
             sa.Column('section_name', sa.String(length=255), nullable=True),
