@@ -67,49 +67,78 @@ async def handle_create_notification(
 ) -> DispatchResult:
     title = arguments.get('title', '')
     message = arguments.get('message', '')
-    fdr_ref = arguments.get('fdr_ref')
+    fdr_ref = arguments.get('fdr_ref', '')
 
-    if not title or not message:
+    if not title or not message or not fdr_ref:
         return DispatchResult(
             success=False,
             tool_name='create_notification',
             status='invalid_arguments',
-            error='title and message are required.',
+            error='title, message, and fdr_ref are required.',
         )
 
-    from app.services import notification_service
-    from app.models.notification import Notification
-    from app.models.fdr import FDR
+    import uuid
+
     from sqlalchemy import select
 
-    fdr_id = None
-    if fdr_ref:
-        fdr = await session.scalar(
-            select(FDR).where(
-                FDR.institution_id == actor_user.institution_id,
-                FDR.fdr_number.ilike(f"%{fdr_ref.strip()}%")
-            )
-        )
-        if fdr:
-            fdr_id = fdr.id
+    from app.models.fdr import FDR
+    from app.models.notification import Notification
+    from app.services import audit_service
+    from app.services.outbox_service import enqueue as enqueue_outbox
 
+    norm = fdr_ref.replace('-', '').replace('_', '').strip().casefold()
+    candidates = list((await session.scalars(
+        select(FDR).where(
+            FDR.institution_id == actor_user.institution_id,
+            FDR.fdr_number.ilike(f"%{fdr_ref.strip()}%")
+        ).limit(10)
+    )).all())
+    fdr = next(
+        (f for f in candidates
+         if f.fdr_number.replace('-', '').replace('_', '').casefold() == norm),
+        None,
+    ) or (candidates[0] if candidates else None)
+    if not fdr:
+        return DispatchResult(
+            success=False,
+            tool_name='create_notification',
+            status='not_found',
+            error=f'FDR "{fdr_ref}" not found or not accessible.',
+        )
+
+    recipient = getattr(actor_user, 'email', '') or ''
+    stage = f'custom-{uuid.uuid4().hex[:8]}'
     notification = Notification(
-        fdr_id=fdr_id,
-        stage='custom',
-        channel='in_app',
-        recipient=actor_user.email,
-        status='pending',
-        title=title,
-        message=message,
+        fdr_id=fdr.id,
+        stage=stage,
+        channel='email',
+        recipient=recipient,
+        status='queued',
+        sent_at=None,
     )
     session.add(notification)
     await session.flush()
 
-    from app.services import audit_service
+    await enqueue_outbox(
+        session,
+        str(fdr.id),
+        'DELIVER_NOTIFICATION',
+        {
+            'notification_id': notification.id,
+            'channel': 'email',
+            'recipient': recipient,
+            'subject': title,
+            'body': message,
+            'template_version': 'institution-custom-v1',
+        },
+        f'custom-notification:{notification.id}',
+    )
+
     await audit_service.record(
         session, actor_user.id, 'notification', notification.id,
         'NOTIFICATION_CREATED', ip,
-        {'title': [None, title], 'fdr_id': [None, fdr_id]},
+        {'title': [None, title], 'fdr_id': [None, fdr.id], 'stage': [None, stage]},
+        institution_id=actor_user.institution_id,
     )
     await session.commit()
 
@@ -120,7 +149,10 @@ async def handle_create_notification(
         data={
             'success': True,
             'notification_id': notification.id,
+            'fdr_number': fdr.fdr_number,
+            'status': 'queued',
         },
+        source_references=[{'type': 'fdr', 'reference': fdr.fdr_number}],
     )
 
 
@@ -202,7 +234,8 @@ async def handle_update_notification_preferences(
     ip: str,
     user_agent: str,
 ) -> DispatchResult:
-    from app.services.notification_email_preference_service import save_preference
+    from app.core.exceptions import InvalidStateTransition
+    from app.services.notification_email_preference_service import set_preference
 
     recipient_mode = arguments.get('recipient_mode', '')
     custom_email = arguments.get('custom_email')
@@ -215,19 +248,28 @@ async def handle_update_notification_preferences(
             error='recipient_mode must be "account" or "custom".',
         )
 
-    await save_preference(
-        session=session,
-        user_id=actor_user.id,
-        recipient_mode=recipient_mode,
-        custom_email=custom_email,
-        ip=ip,
-    )
+    try:
+        preferences, token = await set_preference(
+            session, actor_user, recipient_mode, custom_email, ip,
+        )
+    except InvalidStateTransition as exc:
+        await session.rollback()
+        return DispatchResult(
+            success=False,
+            tool_name='update_notification_preferences',
+            status='invalid_arguments',
+            error=str(exc) or 'Notification preference could not be updated.',
+        )
 
     return DispatchResult(
         success=True,
         tool_name='update_notification_preferences',
         status='completed',
-        data={'success': True},
+        data={
+            'success': True,
+            'preferences': preferences,
+            'verification_required': bool(token),
+        },
     )
 
 
@@ -243,17 +285,109 @@ async def handle_send_action_reminder(
     action_id = arguments.get('action_id')
     reminder_type = arguments.get('reminder_type', 'general')
 
-    if not action_id:
+    if action_id is None or str(action_id).strip() == '':
         return DispatchResult(
             success=False,
             tool_name='send_action_reminder',
             status='invalid_arguments',
             error='action_id is required.',
         )
+    try:
+        action_id_int = int(action_id)
+    except (TypeError, ValueError):
+        return DispatchResult(
+            success=False,
+            tool_name='send_action_reminder',
+            status='invalid_arguments',
+            error='action_id must be an integer.',
+        )
 
-    # Reminder would use the notification service
-    from app.services import notification_service
-    # This is a placeholder - actual reminder sending would use existing infra
+    import uuid
+
+    from sqlalchemy import select
+
+    from app.models.fdr import FDR
+    from app.models.institution import Institution
+    from app.models.notification import Notification
+    from app.models.workflow import (
+        CommandExecution, CommandWorkflowReference, WorkflowInstance,
+    )
+    from app.services import audit_service
+    from app.services.outbox_service import enqueue as enqueue_outbox
+
+    cmd = await session.scalar(
+        select(CommandExecution).where(
+            CommandExecution.id == action_id_int,
+            CommandExecution.user_id == actor_user.id,
+        )
+    )
+    if not cmd:
+        return DispatchResult(
+            success=False,
+            tool_name='send_action_reminder',
+            status='not_found',
+            error='Action not found.',
+        )
+
+    fdr = await session.scalar(
+        select(FDR)
+        .join(WorkflowInstance, WorkflowInstance.fdr_id == FDR.id)
+        .join(CommandWorkflowReference,
+              CommandWorkflowReference.workflow_instance_id == WorkflowInstance.id)
+        .where(
+            CommandWorkflowReference.command_id == cmd.id,
+            FDR.institution_id == actor_user.institution_id,
+        ).limit(1)
+    )
+
+    notification_id = None
+    if fdr is not None:
+        inst = await session.get(Institution, actor_user.institution_id)
+        recipient = (
+            (inst.contact_email if inst else None)
+            or getattr(actor_user, 'email', '')
+            or ''
+        )
+        stage = f'reminder-{uuid.uuid4().hex[:8]}'
+        notification = Notification(
+            fdr_id=fdr.id,
+            stage=stage,
+            channel='email',
+            recipient=recipient,
+            status='queued',
+            sent_at=None,
+        )
+        session.add(notification)
+        await session.flush()
+        await enqueue_outbox(
+            session,
+            str(fdr.id),
+            'DELIVER_NOTIFICATION',
+            {
+                'notification_id': notification.id,
+                'channel': 'email',
+                'recipient': recipient,
+                'subject': f'Action reminder: {fdr.fdr_number}',
+                'body': (
+                    'Reminder for pending action on FDR '
+                    f'{fdr.fdr_number}: {cmd.raw_command}'
+                ),
+                'template_version': 'action-reminder-v1',
+            },
+            f'action-reminder:{notification.id}',
+        )
+        notification_id = notification.id
+
+    await audit_service.record(
+        session, actor_user.id, 'command_execution', cmd.id,
+        'ACTION_REMINDER_QUEUED', ip,
+        {
+            'reminder_type': [None, reminder_type],
+            'notification_id': [None, notification_id],
+        },
+        institution_id=actor_user.institution_id,
+    )
+    await session.commit()
 
     return DispatchResult(
         success=True,
@@ -261,10 +395,12 @@ async def handle_send_action_reminder(
         status='completed',
         data={
             'success': True,
-            'action_id': action_id,
+            'action_id': action_id_int,
             'reminder_type': reminder_type,
+            'notification_id': notification_id,
             'message': 'Reminder queued.',
         },
+        source_references=[{'type': 'fdr', 'reference': fdr.fdr_number}] if fdr else [],
     )
 
 

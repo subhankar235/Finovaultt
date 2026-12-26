@@ -1,4 +1,4 @@
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 from email_validator import validate_email, EmailNotValidError
 
 class InstitutionCreate(BaseModel):
@@ -31,9 +31,23 @@ class InstitutionOut(BaseModel):
     total_value: float = 0
 
 class AssistantMessageRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
     message: str
     fdr_ref: str | None = None
     conversation_id: str | None = None
+    confirmation_token: str | None = None
+    idempotency_key: str | None = None
+    approved: bool | None = None
+
+    @model_validator(mode='before')
+    @classmethod
+    def _accept_legacy_aliases(cls, data):
+        if isinstance(data, dict):
+            if not data.get('confirmation_token') and data.get('_confirmation_id'):
+                data = {**data, 'confirmation_token': data.get('_confirmation_id')}
+            if not data.get('idempotency_key') and data.get('_idempotency_key'):
+                data = {**data, 'idempotency_key': data.get('_idempotency_key')}
+        return data
 
 class AssistantMessageResponse(BaseModel):
     reply: str

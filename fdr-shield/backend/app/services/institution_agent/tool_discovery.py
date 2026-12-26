@@ -29,40 +29,29 @@ async def tool_discovery_agent(state: InstitutionAssistantState) -> InstitutionA
     errors: list[str] = list(state.get('errors', []))
 
     intent = state.get('intent', {})
-    intent_name = intent.get('name', 'general_guidance')
-    planned_tools = intent.get('tools', [])
-    read_only = intent.get('read_only', True)
+    plan = state.get('execution_plan', {})
+    planned_tools = intent.get('tools', []) or plan.get('tools', [])
+    requires_tools = bool(plan.get('requires_tools')) or bool(planned_tools)
 
-    # Get the full tool catalog
+    # Get the full tool catalog (enabled tools only)
     catalog = get_tool_catalog()
+    by_name = {tool['name']: tool for tool in catalog}
 
-    # Discover relevant tools
+    # Discover only the tools explicitly selected by the planner. General
+    # guidance/RAG-only requests must NOT cause arbitrary tools to execute.
     discovered_tools: list[dict[str, Any]] = []
     selected_tools: list[dict[str, Any]] = []
 
-    if planned_tools:
-        # Use the tools suggested by intent planning
+    if requires_tools:
         for tool_name in planned_tools:
-            tool_meta = next((t for t in catalog if t['name'] == tool_name), None)
-            if tool_meta:
-                discovered_tools.append(tool_meta)
-                selected_tools.append(tool_meta)
-    else:
-        # No specific tools planned - discover based on intent
-        if intent_name == 'general_guidance':
-            # For general queries, return info tools
-            for tool in catalog:
-                if tool['read_only'] and tool['category'] == 'a':
-                    discovered_tools.append(tool)
-            # Select the most relevant ones
-            selected_tools = discovered_tools[:5]
-        else:
-            # Try to find tools matching the intent name
-            for tool in catalog:
-                if tool['name'] == intent_name:
-                    discovered_tools.append(tool)
-                    selected_tools.append(tool)
-                    break
+            tool_meta = by_name.get(tool_name)
+            if tool_meta is None:
+                logger.warning('Tool discovery skipped unavailable tool: %s', tool_name)
+                continue
+            if tool_meta in discovered_tools:
+                continue
+            discovered_tools.append(tool_meta)
+            selected_tools.append(tool_meta)
 
     # Filter by user role - institution users only see appropriate tools
     # (The dispatcher will also enforce this at execution time)

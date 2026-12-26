@@ -59,6 +59,20 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _is_expired(expires_at: Any) -> bool:
+    """Compare a possibly timezone-naive DB timestamp with current UTC time."""
+    if not expires_at:
+        return False
+    if isinstance(expires_at, str):
+        try:
+            expires_at = datetime.fromisoformat(expires_at)
+        except ValueError:
+            return True
+    if getattr(expires_at, 'tzinfo', None) is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    return expires_at < _now()
+
+
 class DispatchResult:
     """Standardized tool execution result."""
 
@@ -328,7 +342,7 @@ async def dispatch(
                 error='Confirmation token belongs to a different institution.',
                 trace_id=trace_id,
             )
-        if pending.expires_at and pending.expires_at < _now():
+        if _is_expired(pending.expires_at):
             return DispatchResult(
                 success=False,
                 tool_name=tool_name,
@@ -394,11 +408,12 @@ async def dispatch(
     # 10. Audit the execution (fail closed for state-changing tools)
     audit_success = False
     try:
+        actor_id = getattr(actor_user, 'id', None)
         await audit_record(
             session,
-            getattr(actor_user, 'id', None),
-            'institution_tool',
-            tool_name,
+            actor_id,
+            'user',
+            int(actor_id) if str(actor_id).isdigit() else 0,
             'TOOL_EXECUTED',
             ip,
             {
@@ -406,6 +421,7 @@ async def dispatch(
                 'success': [None, result.success if isinstance(result, DispatchResult) else True],
                 'trace_id': [None, trace_id],
             },
+            institution_id=getattr(actor_user, 'institution_id', None),
         )
         audit_success = True
     except Exception:

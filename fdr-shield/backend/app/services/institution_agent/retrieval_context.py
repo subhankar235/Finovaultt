@@ -39,30 +39,48 @@ async def retrieval_context_agent(state: InstitutionAssistantState) -> Instituti
     retrieved_documents: list[dict[str, Any]] = []
     retrieved_records: list[dict[str, Any]] = []
     evidence: list[dict[str, Any]] = []
-    citations: list[dict[str, Any]] = []
+    citations: list[dict[str, Any]] = list(state.get('citations', []))
+    rag_context: dict[str, Any] = {
+        'context': '',
+        'sources': [],
+        'search_results': [],
+    }
 
     try:
-        # Perform RAG hybrid search
+        # Check if semantic/RAG search is needed for this request
+        requires_rag = state.get('execution_plan', {}).get('requires_rag', False)
+
         from app.core.database import SessionLocal
         async with SessionLocal() as session:
-            rag_context = await assemble_context(
-                session,
-                query_text=user_message,
-                institution_id=int(institution_id) if institution_id else None,
-                top_k=5,
-            )
+            # Only run vector/semantic search when the plan says RAG is needed
+            if requires_rag:
+                rag_context = await assemble_context(
+                    session,
+                    query_text=user_message,
+                    institution_id=int(institution_id) if institution_id else None,
+                    top_k=5,
+                )
 
-            if rag_context.get('context'):
-                retrieved_documents = rag_context.get('search_results', [])
-                citations = rag_context.get('sources', [])
+                if rag_context.get('context'):
+                    retrieved_documents = rag_context.get('search_results', [])
+                    for source in rag_context.get('sources', []):
+                        if source not in citations:
+                            citations.append(source)
 
-            evidence.append({
-                'source': 'rag',
-                'context': rag_context.get('context', ''),
-                'sources': rag_context.get('sources', []),
-            })
+                evidence.append({
+                    'source': 'rag',
+                    'context': rag_context.get('context', ''),
+                    'sources': rag_context.get('sources', []),
+                })
+            else:
+                rag_context = {'context': '', 'sources': [], 'search_results': []}
+                evidence.append({
+                    'source': 'rag',
+                    'context': '',
+                    'sources': [],
+                })
 
-            # Also retrieve FDR records if fdr_ref is available
+            # Also retrieve FDR records if fdr_ref is available (SQL lookup, not vector)
             if fdr_ref:
                 from app.models.fdr import FDR
                 from sqlalchemy import select
@@ -112,6 +130,7 @@ async def retrieval_context_agent(state: InstitutionAssistantState) -> Instituti
         'step': 'retrieval_complete',
         'documents_found': len(retrieved_documents),
         'records_found': len(retrieved_records),
+        'rag_skipped': not state.get('execution_plan', {}).get('requires_rag', False),
     })
 
     return {
@@ -120,6 +139,7 @@ async def retrieval_context_agent(state: InstitutionAssistantState) -> Instituti
         'retrieved_records': retrieved_records,
         'evidence': evidence,
         'citations': citations,
+        'rag_context': rag_context,
         'errors': errors,
         'agent_trace': agent_trace,
         'current_agent': 'retrieval_context',

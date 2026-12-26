@@ -18,6 +18,11 @@ import logging
 from typing import Any
 
 from app.services.institution_agent.state import InstitutionAssistantState
+from app.services.institution_agent.argument_builder import build_tool_arguments
+from app.services.institution_agent.runtime import (
+    get_idempotency_key,
+    get_institution_runtime,
+)
 from app.services.institution_tools import (
     dispatch, DispatchResult, get_tool_metadata, create_pending_action,
     is_confirmation_required,
@@ -33,79 +38,18 @@ def _build_tool_arguments(
     fdr_ref: str | None,
     trace_id: str,
     step_outputs: dict[str, dict[str, Any]],
+    explicit_arguments: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Build validated arguments for a tool from its schema and state context.
-
-    Values can come from:
-    - Authorized backend context (fdr_ref, institution_id, user_id)
-    - Resolved references (intent-extracted values)
-    - Outputs from previous execution steps (dependency resolution)
-    - User message (for simple extractions like reason)
-
-    Empty or fake defaults are never used for required fields.
-    """
-    input_schema = tool_info.get('input_schema', {})
-    properties = input_schema.get('properties', {})
-    required = input_schema.get('required', [])
-
-    arguments: dict[str, Any] = {}
-
-    # Map standard context values to schema fields
-    context_map = {
-        'fdr_ref': fdr_ref,
-        'institution_id': getattr(actor_user, 'institution_id', None),
-        'user_id': str(actor_user.id) if actor_user else None,
-        'trace_id': trace_id,
-    }
-
-    intent = state.get('intent', {})
-    resolved = state.get('resolved_references', {})
-    user_message = state.get('user_message', '')
-
-    # 1. Check resolved references (intent-extracted values)
-    for field_name, field_schema in properties.items():
-        if field_name in resolved:
-            arguments[field_name] = resolved[field_name]
-            continue
-
-    # 2. Map common context fields
-    for field_name, field_schema in properties.items():
-        if field_name in arguments:
-            continue
-        if field_name in context_map and context_map[field_name] is not None:
-            arguments[field_name] = context_map[field_name]
-            continue
-
-    # 3. Inject outputs from previous steps (dependency resolution)
-    for field_name, field_schema in properties.items():
-        if field_name in arguments:
-            continue
-        for prev_step_name, prev_output in step_outputs.items():
-            if isinstance(prev_output, dict) and field_name in prev_output:
-                arguments[field_name] = prev_output[field_name]
-                break
-
-    # 4. Simple user-message extraction for common fields
-    if 'reason' in properties and 'reason' not in arguments:
-        if intent.get('name') == 'submit_correction':
-            arguments['reason'] = user_message.strip()
-
-    # 5. Handle action_id for confirm/retry/download actions
-    if tool_info['name'] in ('confirm_action', 'get_action_status', 'retry_failed_action',
-                             'download_document', 'download_case_report'):
-        if 'action_id' not in arguments:
-            action_id = (
-                resolved.get('action_id')
-                or resolved.get('release_request_id')
-                or resolved.get('correction_id')
-                or state.get('fdr_ref')
-            )
-            if action_id and 'action_id' in properties:
-                arguments['action_id'] = str(action_id)
-
-    missing = [field for field in required
-               if field not in arguments or arguments.get(field) in (None, '')]
-    return {'arguments': arguments, 'missing_required': missing}
+    """Build validated arguments for a tool from its schema and state context."""
+    return build_tool_arguments(
+        tool_info,
+        state,
+        actor_user=actor_user,
+        fdr_ref=fdr_ref,
+        trace_id=trace_id,
+        step_outputs=step_outputs,
+        explicit_arguments=explicit_arguments,
+    )
 
 
 def _is_read_only(tool_name: str) -> bool:
@@ -129,19 +73,43 @@ async def _execute_single_tool(
     """
     tool_name = tool_info['name']
 
-    # Build schema-driven arguments
-    arg_result = _build_tool_arguments(tool_info, state, actor_user,
-                                       state.get('fdr_ref'), trace_id, step_outputs)
+    # Build schema-driven arguments, merging planner-provided arguments with
+    # authenticated runtime context and dependency outputs.
+    explicit_args = (
+        state.get('execution_plan', {})
+        .get('arguments', {})
+        .get(tool_name, {})
+    )
+    if not isinstance(explicit_args, dict):
+        explicit_args = {}
+    effective_fdr_ref = state.get('fdr_ref') or state.get('resolved_references', {}).get('fdr_ref')
+    arg_result = _build_tool_arguments(
+        tool_info, state, actor_user, effective_fdr_ref, trace_id,
+        step_outputs, explicit_arguments=explicit_args,
+    )
     arguments = arg_result['arguments']
     missing = arg_result['missing_required']
+
+    if missing:
+        return {
+            'tool_name': tool_name,
+            'success': False,
+            'status': 'missing_arguments',
+            'error': f'Missing required arguments for {tool_name}: {", ".join(missing)}',
+            'data': {'missing_required': missing, 'tool_name': tool_name, 'arguments': arguments},
+        }
 
     # Check confirmation requirement
     requires_confirmation = await is_confirmation_required(tool_name)
 
     if requires_confirmation:
+        stored_arguments = {
+            key: value for key, value in arguments.items()
+            if not str(key).startswith('_')
+        }
         pending_result = await create_pending_action(
             tool_name=tool_name,
-            arguments=arguments,
+            arguments=stored_arguments,
             actor_user=actor_user,
         )
         pending_action = pending_result['pending_action']
@@ -157,18 +125,13 @@ async def _execute_single_tool(
                 'tool_name': tool_name,
                 'confirmation_token': pending_result['confirmation_token'],
                 'expires_at': pending_result['expires_at'].isoformat(),
-                'arguments': arguments,
+                'arguments': stored_arguments,
             },
         }
 
-    if missing:
-        return {
-            'tool_name': tool_name,
-            'success': False,
-            'status': 'missing_arguments',
-            'error': f'Missing required arguments for {tool_name}: {", ".join(missing)}',
-            'data': {'missing_required': missing, 'tool_name': tool_name, 'arguments': arguments},
-        }
+    idempotency_key = get_idempotency_key(state)
+    if idempotency_key:
+        arguments['_idempotency_key'] = idempotency_key
 
     # Dispatch the tool
     try:
@@ -211,11 +174,8 @@ async def tool_execution_agent(state: InstitutionAssistantState) -> InstitutionA
     execution_plan = state.get('execution_plan', {})
     fdr_ref = state.get('fdr_ref') or state.get('resolved_references', {}).get('fdr_ref')
 
-    # Extract actor info from state
-    actor_user = state.get('_actor_user')
-    session = state.get('_session')
-    ip = state.get('_ip', '')
-    user_agent = state.get('_user_agent', '')
+    # Extract actor info from runtime context (contextvars bound by graph)
+    actor_user, session, ip, user_agent = get_institution_runtime(state)
     trace_id = state.get('trace_id', '')
 
     if not actor_user or not session:

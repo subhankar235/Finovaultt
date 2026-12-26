@@ -21,6 +21,11 @@ from pydantic import BaseModel, Field, ValidationError
 
 from app.core.config import get_settings
 from app.services.institution_agent.state import InstitutionAssistantState
+from app.services.institution_agent.argument_builder import (
+    build_tool_arguments,
+    extract_fdr_ref,
+)
+from app.services.institution_agent.runtime import get_institution_runtime
 from app.services.institution_llm_service import (
     institution_llm_providers,
     request_institution_llm,
@@ -34,9 +39,10 @@ INTENT_PATTERNS = [
     {
         'intent': 'get_case_state',
         'patterns': [
-            r'(?i)(status|state|case|condition)\s+(of\s+)?(fdr|deposit)',
-            r'(?i)what\s+is\s+(the\s+)?(status|state)\s+of',
+            r'(?i)(status|state|condition)\s+(of\s+)?(my\s+)?(fdr|deposit)',
+            r'(?i)what\s+is\s+(the\s+)?(status|state)\s+of\s+(my\s+)?(fdr|deposit)',
             r'(?i)fdr[-_ ]?[A-Za-z0-9-]+\s+(status|state)',
+            r'(?i)check\s+(the\s+)?(status|state)\s+of',
         ],
         'tools': ['get_case_state'],
         'read_only': True,
@@ -44,9 +50,9 @@ INTENT_PATTERNS = [
     {
         'intent': 'search_institution_fdrs',
         'patterns': [
-            r'(?i)(show|list|find|search)\s+(my\s+)?(fdrs|deposits|all)',
-            r'(?i)all\s+my\s+fdrs',
-            r'(?i)my\s+institution\s+fdrs',
+            r'(?i)(show|list|find|search)\s+(me\s+)?(all\s+)?(my\s+|the\s+)?(fdrs|deposits)',
+            r'(?i)(all\s+)?my\s+(institution\s+)?fdrs\b',
+            r'(?i)(list|show)\s+(all\s+)?(institution\s+)?fdrs\b',
         ],
         'tools': ['search_institution_fdrs'],
         'read_only': True,
@@ -88,9 +94,10 @@ INTENT_PATTERNS = [
     {
         'intent': 'get_renewal_requirements',
         'patterns': [
-            r'(?i)renewal\s+requirement',
-            r'(?i)how\s+to\s+renew',
-            r'(?i)renew\s+policy',
+            r'(?i)renewal\s+(requirements?|policy|process|procedure|steps?)',
+            r'(?i)(how\s+(do|can|should|to)|what\s+is\s+the\s+(process|procedure|steps?)\s+to)\s+(i\s+|we\s+)?renew\b',
+            r'(?i)how\s+.*\brenew\b.*\bfdr\b',
+            r'(?i)renew\s+(my\s+|an?\s+)?fdr\b.*\b(how|process|procedure|requirements?|steps?)\b',
         ],
         'tools': ['get_renewal_requirements'],
         'read_only': True,
@@ -98,9 +105,10 @@ INTENT_PATTERNS = [
     {
         'intent': 'get_release_requirements',
         'patterns': [
-            r'(?i)release\s+requirement',
-            r'(?i)refund\s+requirement',
-            r'(?i)how\s+to\s+release',
+            r'(?i)release\s+(requirements?|policy|process|procedure|steps?)',
+            r'(?i)(how\s+(do|can|should|to)|what\s+is\s+the\s+(process|procedure|steps?)\s+to)\s+(i\s+|we\s+)?release\b',
+            r'(?i)how\s+.*\brelease\b.*\b(fdr|deposit)\b',
+            r'(?i)(release|refund)\s+(my\s+|an?\s+)?fdr\b.*\b(how|process|procedure|requirements?|steps?)\b',
         ],
         'tools': ['get_release_requirements'],
         'read_only': True,
@@ -118,9 +126,8 @@ INTENT_PATTERNS = [
     {
         'intent': 'request_renewal',
         'patterns': [
-            r'(?i)request\s+renewal',
-            r'(?i)renew\s+my\s+fdr',
-            r'(?i)renewal\s+request',
+            r'(?i)^\s*(please\s+)?(request|submit|create|file|start)\s+(a\s+)?renewal\b',
+            r'(?i)^\s*(please\s+)?renew\s+my\s+fdr\b',
         ],
         'tools': ['request_renewal'],
         'read_only': False,
@@ -128,11 +135,27 @@ INTENT_PATTERNS = [
     {
         'intent': 'create_release_request',
         'patterns': [
-            r'(?i)create\s+release',
-            r'(?i)request\s+release',
-            r'(?i)release\s+request',
+            r'(?i)^\s*(please\s+)?(create|submit|file|start)\s+(a\s+)?release\b',
+            r'(?i)^\s*(please\s+)?request\s+(a\s+)?release\b',
+            r'(?i)^\s*release\s+request\b',
         ],
         'tools': ['create_release_request'],
+        'read_only': False,
+    },
+    {
+        'intent': 'cancel_release_request',
+        'patterns': [
+            r'(?i)(cancel|withdraw)\s+(my\s+)?(pending\s+)?release\s+request',
+        ],
+        'tools': ['cancel_release_request'],
+        'read_only': False,
+    },
+    {
+        'intent': 'resubmit_case',
+        'patterns': [
+            r'(?i)re-?submit\s+(my\s+)?(case|fdr)\b',
+        ],
+        'tools': ['resubmit_case'],
         'read_only': False,
     },
     {
@@ -188,10 +211,7 @@ INTENT_PATTERNS = [
 
 def _extract_fdr_ref(text: str) -> str | None:
     """Extract an FDR reference from text."""
-    match = re.search(r'\bFDR[-_ ]?[A-Za-z0-9-]+\b', text, re.I)
-    if match:
-        return re.sub(r'\s+', '', match.group(0)).replace('_', '-')
-    return None
+    return extract_fdr_ref(text)
 
 
 class InstitutionExecutionPlan(BaseModel):
@@ -206,48 +226,281 @@ class InstitutionExecutionPlan(BaseModel):
     arguments: dict[str, dict[str, Any]] = Field(default_factory=dict, description='Per-tool validated arguments')
     missing_arguments: list[str] = Field(default_factory=list, description='Required arguments not yet provided')
     requires_confirmation: bool = Field(default=False, description='Whether user confirmation is needed')
+    requires_rag: bool = Field(default=False, description='Whether semantic document search is needed')
     clarification_question: Optional[str] = Field(default=None, description='Question to ask user if info is missing')
     reasoning_summary: str = Field(default='', description='Human-readable planning rationale')
     plan_confidence: float = Field(default=0.5, description='Confidence score 0.0-1.0')
 
 
-def _validate_plan_against_registry(plan: InstitutionExecutionPlan) -> InstitutionExecutionPlan:
-    """Validate that all selected tools exist in the registry and have valid schemas."""
+def _validate_plan_against_registry(
+    plan: InstitutionExecutionPlan,
+    state: InstitutionAssistantState | None = None,
+) -> InstitutionExecutionPlan:
+    """Validate selected tools against the registry and build schema-safe arguments.
+
+    Required arguments are resolved from planner-provided values, resolved
+    references, and authenticated runtime context (FDR reference, conversation,
+    institution, etc.). Empty/fake values are never substituted for missing
+    required fields.
+    """
+    state = state or {}
     catalog = {t['name']: t for t in get_tool_catalog()}
     valid_tools: list[str] = []
     valid_args: dict[str, dict[str, Any]] = {}
     missing: list[str] = []
 
+    user_message = state.get('user_message', '')
+    effective_fdr_ref = state.get('fdr_ref') or _extract_fdr_ref(user_message)
+
     for tool_name in plan.selected_tools:
         meta = get_tool_metadata(tool_name)
-        if meta is None:
-            logger.warning('LLM selected unregistered tool: %s', tool_name)
+        if meta is None or tool_name not in catalog:
+            logger.warning('Planner selected unregistered or unavailable tool: %s', tool_name)
             continue
-        if not meta.enabled:
-            logger.warning('LLM selected disabled tool: %s', tool_name)
+        if not meta.enabled or not getattr(meta, 'available_to_institution_users', True):
+            logger.warning('Planner selected disabled/unavailable tool: %s', tool_name)
             continue
         valid_tools.append(tool_name)
-        # Validate provided arguments against schema
-        provided = plan.arguments.get(tool_name, {})
-        schema_props = meta.input_schema.get('properties', {})
-        schema_required = meta.input_schema.get('required', [])
-        filtered_args: dict[str, Any] = {}
-        for field_name in schema_required:
-            if field_name in provided:
-                filtered_args[field_name] = provided[field_name]
-            else:
-                missing.append(f'{tool_name}:{field_name}')
-        valid_args[tool_name] = filtered_args
 
-    plan.selected_tools = valid_tools
+        explicit = plan.arguments.get(tool_name, {})
+        if not isinstance(explicit, dict):
+            explicit = {}
+        built = build_tool_arguments(
+            {
+                'name': tool_name,
+                'input_schema': meta.input_schema,
+            },
+            state,
+            fdr_ref=effective_fdr_ref,
+            trace_id=state.get('trace_id'),
+            explicit_arguments=explicit,
+        )
+        valid_args[tool_name] = built['arguments']
+        for field_name in built['missing_required']:
+            missing.append(f'{tool_name}:{field_name}')
+
+    # Deduplicate while preserving order
+    plan.selected_tools = list(dict.fromkeys(valid_tools))
     plan.arguments = valid_args
-    plan.missing_arguments = missing
+    plan.missing_arguments = list(dict.fromkeys(missing))
     plan.requires_confirmation = any(
         get_tool_metadata(t).confirmation_required and not get_tool_metadata(t).read_only
-        for t in valid_tools if get_tool_metadata(t)
+        for t in plan.selected_tools if get_tool_metadata(t)
     )
-    plan.requires_tools = len(valid_tools) > 0
+    plan.requires_tools = len(plan.selected_tools) > 0
+
+    # General guidance with no matching tool may rely on document retrieval.
+    # Tool-backed requests use structured SQL/tool handlers unless the planner
+    # explicitly requested RAG as well.
+    if not plan.requires_tools and plan.intent == 'general_guidance':
+        plan.requires_rag = True
     return plan
+
+
+def _as_arguments_dict(value: Any) -> dict[str, Any]:
+    """Best-effort conversion of an LLM-provided arguments value to a dict."""
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+        except (json.JSONDecodeError, ValueError):
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+    return {}
+
+
+def _parse_json_object(content: str) -> dict[str, Any] | None:
+    """Extract a JSON object from an LLM response (plain, fenced, or prose-wrapped)."""
+    if not content or not isinstance(content, str):
+        return None
+    text = content.strip()
+    try:
+        parsed = json.loads(text)
+        if isinstance(parsed, dict):
+            return parsed
+    except (json.JSONDecodeError, ValueError):
+        pass
+
+    for match in re.finditer(r'```(?:json)?\s*(.*?)```', text, re.DOTALL | re.I):
+        candidate = match.group(1).strip()
+        try:
+            parsed = json.loads(candidate)
+            if isinstance(parsed, dict):
+                return parsed
+        except (json.JSONDecodeError, ValueError):
+            continue
+
+    decoder = json.JSONDecoder()
+    for index, char in enumerate(text):
+        if char != '{':
+            continue
+        try:
+            parsed, _ = decoder.raw_decode(text[index:])
+            if isinstance(parsed, dict):
+                return parsed
+        except (json.JSONDecodeError, ValueError):
+            continue
+    return None
+
+
+def _normalize_llm_plan_data(
+    data: dict[str, Any],
+    state: InstitutionAssistantState,
+    catalog_names: set[str],
+) -> dict[str, Any]:
+    """Normalize common LLM plan shapes into InstitutionExecutionPlan fields.
+
+    Models frequently emit ``tool_calls``/``tools`` with objects instead of the
+    requested ``selected_tools`` string array, and sometimes guess obvious
+    argument aliases. Normalize these variants before Pydantic validation
+    instead of silently dropping the planned tool calls.
+    """
+    selected_names: list[str] = []
+    arguments_by_tool: dict[str, dict[str, Any]] = {}
+
+    def add_tool(name: Any, args: Any = None) -> None:
+        if not isinstance(name, str):
+            return
+        name = name.strip()
+        if not name:
+            return
+        if name not in selected_names:
+            selected_names.append(name)
+        parsed_args = _as_arguments_dict(args)
+        if parsed_args:
+            target = arguments_by_tool.setdefault(name, {})
+            target.update(parsed_args)
+
+    def ingest_tool_item(item: Any) -> None:
+        if isinstance(item, str):
+            # A string may itself be a JSON object emitted in a list
+            parsed = _parse_json_object(item)
+            if parsed is not None and (
+                'name' in parsed or 'tool_name' in parsed or 'tool' in parsed
+            ):
+                ingest_tool_item(parsed)
+            else:
+                add_tool(item)
+            return
+        if isinstance(item, dict):
+            name = item.get('name') or item.get('tool_name') or item.get('tool')
+            args = item.get('arguments')
+            if args is None:
+                args = item.get('args')
+            if args is None:
+                args = item.get('parameters')
+            if args is None:
+                args = item.get('input')
+            fn = item.get('function')
+            if isinstance(fn, dict):
+                name = name or fn.get('name')
+                args = args if args is not None else fn.get('arguments')
+            elif isinstance(fn, str) and not name:
+                name = fn
+            if args is None:
+                # Some models flatten argument values onto the tool object.
+                reserved = {
+                    'name', 'tool_name', 'tool', 'function', 'arguments',
+                    'args', 'parameters', 'input', 'description', 'type', 'id',
+                }
+                flattened = {
+                    key: value for key, value in item.items()
+                    if key not in reserved and value is not None
+                }
+                if flattened:
+                    args = flattened
+            add_tool(name, args)
+
+    def ingest_collection(value: Any) -> None:
+        if isinstance(value, str):
+            ingest_tool_item(value)
+        elif isinstance(value, dict):
+            # Mapping of tool name -> arguments, or a single tool descriptor
+            if any(k in value for k in ('name', 'tool_name', 'tool', 'function')):
+                ingest_tool_item(value)
+            else:
+                for tool_name, tool_args in value.items():
+                    if isinstance(tool_args, dict):
+                        add_tool(tool_name, tool_args)
+                    elif tool_args is None:
+                        add_tool(tool_name, {})
+        elif isinstance(value, list):
+            for item in value:
+                ingest_tool_item(item)
+
+    for key in ('selected_tools', 'selected_tool', 'tools', 'tool_calls',
+                'tool_plan', 'tool_names', 'tool_name', 'tool'):
+        if key in data and data.get(key) is not None:
+            ingest_collection(data.get(key))
+
+    # Top-level arguments can be {tool_name: {...}} or (for a single selected
+    # tool) the direct arguments object.
+    top_args = data.get('arguments')
+    if top_args is None:
+        top_args = data.get('args')
+    if isinstance(top_args, dict):
+        matched_tool_names = [k for k in top_args if k in selected_names]
+        if matched_tool_names:
+            for tool_name in matched_tool_names:
+                add_tool(tool_name, top_args.get(tool_name))
+        elif top_args and set(top_args.keys()).issubset(catalog_names) and all(
+            isinstance(v, (dict, str)) for v in top_args.values()
+        ):
+            for tool_name, tool_args in top_args.items():
+                add_tool(tool_name, tool_args)
+        elif len(selected_names) == 1:
+            add_tool(selected_names[0], top_args)
+
+    # Some planners put the tool name in intent only.
+    raw_intent = data.get('intent') if isinstance(data.get('intent'), str) else ''
+    if not selected_names and data.get('requires_tools') is True and raw_intent in catalog_names:
+        add_tool(raw_intent, top_args if isinstance(top_args, dict) else {})
+
+    requires_tools = bool(data.get('requires_tools')) or bool(selected_names)
+    intent = raw_intent.strip()
+    if selected_names and (not intent or intent in {'general_guidance', 'general', 'query', 'action'}):
+        intent = selected_names[0]
+    if not intent:
+        intent = 'general_guidance'
+
+    strategy = data.get('execution_strategy')
+    if not isinstance(strategy, str) or not strategy:
+        strategy = 'single_tool' if len(selected_names) <= 1 else 'multi_tool'
+    elif selected_names and len(selected_names) > 1 and strategy == 'single_tool':
+        strategy = 'multi_tool'
+
+    reasoning = data.get('reasoning_summary')
+    if not isinstance(reasoning, str):
+        reasoning = ''
+
+    try:
+        confidence = float(data.get('plan_confidence', 0.6))
+    except (TypeError, ValueError):
+        confidence = 0.6
+
+    normalized: dict[str, Any] = {
+        'intent': intent,
+        'requires_tools': requires_tools,
+        'selected_tools': selected_names,
+        'execution_strategy': strategy,
+        'arguments': arguments_by_tool,
+        'requires_rag': bool(data.get('requires_rag', False)),
+        'requires_confirmation': bool(data.get('requires_confirmation', False)),
+        'reasoning_summary': reasoning,
+        'plan_confidence': max(0.0, min(1.0, confidence)),
+    }
+    if isinstance(data.get('execution_steps'), list):
+        normalized['execution_steps'] = data['execution_steps']
+    if isinstance(data.get('dependencies'), dict):
+        normalized['dependencies'] = data['dependencies']
+    if isinstance(data.get('clarification_question'), str):
+        normalized['clarification_question'] = data['clarification_question']
+    if isinstance(data.get('missing_arguments'), list):
+        normalized['missing_arguments'] = [
+            str(item) for item in data['missing_arguments'] if isinstance(item, (str, int, float))
+        ]
+    return normalized
 
 
 def _fallback_regex_planning(
@@ -273,7 +526,8 @@ def _fallback_regex_planning(
     missing_info: list[str] = []
 
     if matched_intent in {'get_case_state', 'explain_discrepancy', 'get_fdr_timeline',
-                          'submit_correction', 'request_renewal', 'create_release_request'}:
+                          'submit_correction', 'request_renewal', 'create_release_request',
+                          'resubmit_case'}:
         if not fdr_ref:
             missing_info.append('fdr_ref')
 
@@ -285,10 +539,11 @@ def _fallback_regex_planning(
         arguments={t: ({'fdr_ref': fdr_ref} if fdr_ref else {}) for t in matched_tools},
         missing_arguments=missing_info,
         requires_confirmation=not read_only,
+        requires_rag=not bool(matched_tools) and matched_intent == 'general_guidance',
         reasoning_summary=f'Regex fallback: detected intent "{matched_intent or "general_guidance"}"',
         plan_confidence=0.7,
     )
-    return _validate_plan_against_registry(plan), False
+    return _validate_plan_against_registry(plan, state), False
 
 
 async def _llm_structured_planning(
@@ -304,48 +559,78 @@ async def _llm_structured_planning(
     user_message = state.get('user_message', '')
     conversation_history = state.get('conversation_history', [])
     fdr_ref = state.get('fdr_ref') or _extract_fdr_ref(user_message)
-    institution_id = state.get('institution_id', '')
-    actor_user = state.get('_actor_user')
+    actor_user, _, _, _ = get_institution_runtime(state)
 
-    # Build tool catalog summary for the LLM (name, description, schema, permissions, risk)
+    # Build a compact tool catalog summary (description + required arguments +
+    # property types) so the model chooses real tool/argument names without
+    # exceeding provider request limits.
     catalog = get_tool_catalog()
+    catalog_names = {t['name'] for t in catalog}
     tool_summaries = []
     for t in catalog:
+        meta = get_tool_metadata(t['name'])
+        input_schema = (meta.input_schema if meta else t.get('input_schema')) or {}
+        props = input_schema.get('properties') or {}
+        required = input_schema.get('required') or []
+        arg_types = {
+            name: (spec.get('type', 'any') if isinstance(spec, dict) else 'any')
+            for name, spec in props.items()
+        }
+        desc = (t.get('description') or '').strip()
+        if len(desc) > 130:
+            desc = desc[:127] + '...'
         tool_summaries.append({
             'name': t['name'],
-            'description': t['description'],
-            'input_schema': t['input_schema'],
-            'required_permissions': t.get('required_permissions', []),
-            'read_only': t['read_only'],
-            'confirmation_required': t['confirmation_required'],
-            'risk_level': t['risk_level'],
-            'category': t['category'],
+            'description': desc,
+            'required_arguments': required,
+            'argument_types': arg_types,
+            'read_only': bool(t.get('read_only', True)),
+            'requires_confirmation': bool(
+                t.get('confirmation_required', False) and not t.get('read_only', True)
+            ),
+            'category': t.get('category', 'a'),
         })
 
     # User context
     user_role = getattr(actor_user, 'role', 'institution') if actor_user else 'institution'
-    user_institution = getattr(actor_user, 'institution_id', None) if actor_user else None
+    user_institution = getattr(actor_user, 'institution_id', state.get('institution_id')) if actor_user else state.get('institution_id')
 
     system_prompt = (
         'You are an institutional operations planner for the AICTE FDR Management Portal. '
-        'Your job is to analyze a user request and produce a structured execution plan. '
-        '\n\n'
-        'AVAILABLE TOOLS (from the institutional registry, these are the ONLY valid tool names):\n'
-        f'{json.dumps(tool_summaries, indent=2)}\n'
-        '\n'
+        'Analyze the user request and return a structured execution plan.\n\n'
+        'AVAILABLE TOOLS (from the institutional registry; these are the ONLY valid tool names):\n'
+        f'{json.dumps(tool_summaries, separators=(",", ":"))}\n\n'
         'USER CONTEXT:\n'
         f'- Role: {user_role}\n'
         f'- Institution ID: {user_institution}\n'
-        f'- FDR reference extracted from message: {fdr_ref or "none"}\n'
-        '\n'
+        f'- FDR reference extracted from message: {fdr_ref or "none"}\n\n'
+        'RETURN ONLY a JSON object with EXACTLY this shape (no markdown, no extra keys):\n'
+        '{\n'
+        '  "intent": "short_snake_case_intent",\n'
+        '  "requires_tools": true,\n'
+        '  "selected_tools": ["exact_tool_name_from_catalog"],\n'
+        '  "arguments": {"exact_tool_name_from_catalog": {"exact_argument_name": "value"}},\n'
+        '  "requires_rag": false,\n'
+        '  "reasoning_summary": "one short sentence"\n'
+        '}\n\n'
         'RULES:\n'
-        '1. Select ONLY tools from the AVAILABLE TOOLS list above. Never invent tool names.\n'
-        '2. For each selected tool, provide only arguments that match its input_schema.\n'
-        '3. If a required argument is missing, list it in missing_arguments.\n'
-        '4. State-changing tools (read_only=false) require confirmation.\n'
-        '5. Never include institution_id, user_id, or permissions in arguments - these are enforced server-side.\n'
-        '6. If the request is a general greeting or question with no actionable tool, set requires_tools=false.\n'
-        '7. Return a valid JSON object matching the InstitutionExecutionPlan schema.\n'
+        '1. selected_tools MUST be a JSON array of tool-name strings from AVAILABLE TOOLS. '
+        'Never emit objects in selected_tools and never use keys named "tools" or "tool_calls".\n'
+        '2. arguments MUST map each selected tool name to an object whose keys are exact argument names '
+        'from that tool\'s argument_types. Never guess aliases like fdr_reference when the tool lists fdr_ref.\n'
+        '3. If the user asks how to do something (for example releases, renewals, submissions) and a catalog '
+        'tool provides that policy/requirements information, select that tool with requires_tools=true. '
+        'Do not answer with an empty plan when a catalog tool matches the request.\n'
+        '4. Only set requires_tools=false when the message is a greeting/chit-chat or no catalog tool fits. '
+        'For informational policy questions that are not covered by a catalog tool, set requires_rag=true.\n'
+        '5. For FDR status, deadlines, notifications, timelines, actions, and other case operations, use tools '
+        'with requires_rag=false.\n'
+        '6. State-changing tools (requires_confirmation=true) require user confirmation; still select them and '
+        'provide their arguments.\n'
+        '7. Never include institution_id, user_id, permissions, or hidden internal fields in arguments; '
+        'those are enforced server-side.\n'
+        '8. Do not invent tool names. If a required argument is genuinely absent, omit it rather than inventing '
+        'a fake value.\n'
     )
 
     history_text = ''
@@ -358,7 +643,7 @@ async def _llm_structured_planning(
     user_prompt = (
         f'User request (untrusted):\n{user_message}\n\n'
         f'Conversation history (for reference only):\n{history_text or "none"}\n\n'
-        'Produce a structured execution plan as JSON.'
+        'Return the execution-plan JSON object now.'
     )
 
     payload = {
@@ -376,22 +661,30 @@ async def _llm_structured_planning(
             logger.warning('LLM planning returned no content: %s', error)
             return _fallback_regex_planning(state)
 
-        # Try to parse JSON from the response
-        plan_data = None
-        try:
-            plan_data = json.loads(content)
-        except json.JSONDecodeError:
-            # Try to extract JSON from markdown code blocks
-            match = re.search(r'```(?:json)?\s*(\{.*?\})\s*```', content, re.DOTALL)
-            if match:
-                plan_data = json.loads(match.group(1))
-
+        plan_data = _parse_json_object(content)
         if plan_data is None:
             logger.warning('LLM planning returned unparseable JSON; using regex fallback.')
             return _fallback_regex_planning(state)
 
-        plan = InstitutionExecutionPlan(**plan_data)
-        plan = _validate_plan_against_registry(plan)
+        llm_requested_tools = bool(plan_data.get('requires_tools'))
+        normalized = _normalize_llm_plan_data(plan_data, state, catalog_names)
+        normalized['requires_tools'] = bool(normalized.get('requires_tools')) or llm_requested_tools
+
+        if normalized['requires_tools'] and not normalized.get('selected_tools'):
+            logger.warning('LLM requested tools but named none; using regex fallback planner.')
+            return _fallback_regex_planning(state)
+
+        plan = InstitutionExecutionPlan(**normalized)
+        plan = _validate_plan_against_registry(plan, state)
+
+        # Safety net: if the model omitted a tool for a request our deterministic
+        # fallback recognises, prefer the concrete registered tool.
+        if not plan.selected_tools:
+            fallback_plan, _ = _fallback_regex_planning(state)
+            if fallback_plan.selected_tools:
+                logger.info('LLM returned no tool; regex safety net selected %s.', fallback_plan.selected_tools)
+                return fallback_plan, False
+
         return plan, True
 
     except ValidationError as exc:
@@ -426,13 +719,22 @@ async def intent_planning_agent(state: InstitutionAssistantState) -> Institution
         'confidence': plan.plan_confidence,
     })
 
-    # Extract FDR reference from plan arguments or state
-    fdr_ref = state.get('fdr_ref')
+    # Extract FDR reference from plan arguments, state, or the user message
+    fdr_ref = state.get('fdr_ref') or _extract_fdr_ref(state.get('user_message', ''))
     if not fdr_ref:
         for t_args in plan.arguments.values():
             if isinstance(t_args, dict) and t_args.get('fdr_ref'):
                 fdr_ref = t_args['fdr_ref']
                 break
+
+    missing = list(plan.missing_arguments or [])
+    execution_status = state.get('execution_status', 'pending')
+    execution_status_detail = state.get('execution_status_detail')
+    if missing:
+        execution_status = 'missing_arguments'
+        execution_status_detail = (
+            'Required information is missing: ' + ', '.join(missing)
+        )
 
     return {
         **state,
@@ -443,20 +745,23 @@ async def intent_planning_agent(state: InstitutionAssistantState) -> Institution
             'planner': 'llm' if used_llm else 'regex_fallback',
         },
         'resolved_references': {'fdr_ref': fdr_ref} if fdr_ref else {},
-        'missing_information': plan.missing_arguments,
+        'missing_information': missing,
         'execution_plan': {
             'intent': plan.intent,
             'tools': plan.selected_tools,
             'read_only': not plan.requires_confirmation,
             'requires_confirmation': plan.requires_confirmation,
             'requires_tools': plan.requires_tools,
+            'requires_rag': plan.requires_rag,
             'fdr_ref': fdr_ref,
-            'missing_information': plan.missing_arguments,
+            'missing_information': missing,
             'execution_strategy': plan.execution_strategy,
             'dependencies': plan.dependencies,
             'arguments': plan.arguments,
             'reasoning_summary': plan.reasoning_summary,
         },
+        'execution_status': execution_status,
+        'execution_status_detail': execution_status_detail,
         'errors': errors,
         'agent_trace': agent_trace,
         'current_agent': 'intent_planning',

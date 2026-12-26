@@ -9,6 +9,7 @@ No AICTE credentials are ever imported or used as a fallback.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from typing import Optional
@@ -60,29 +61,45 @@ async def request_institution_llm(settings, payload: dict) -> tuple[Optional[str
             'Content-Type': 'application/json',
             'Authorization': f'Bearer {key}',
         }
-        try:
-            timeout = getattr(settings, 'institution_ai_timeout_seconds', 60)
-            async with httpx.AsyncClient(timeout=timeout) as client:
-                response = await client.post(
-                    url,
-                    json={**payload, 'model': model},
-                    headers=headers,
+        for attempt in range(2):
+            try:
+                timeout = getattr(settings, 'institution_ai_timeout_seconds', 60)
+                async with httpx.AsyncClient(timeout=timeout) as client:
+                    response = await client.post(
+                        url,
+                        json={**payload, 'model': model},
+                        headers=headers,
+                    )
+                    response.raise_for_status()
+                    response_data = response.json()
+                    content = response_data['choices'][0]['message']['content']
+                    if not isinstance(content, str) or not content.strip():
+                        raise ValueError('Empty provider response')
+                    return content.strip(), provider, None
+            except httpx.HTTPStatusError as exc:
+                status_code = exc.response.status_code
+                last_error = ('http', status_code)
+                logger.warning(
+                    'Institutional LLM provider %s returned HTTP %s.',
+                    provider, status_code,
                 )
-                response.raise_for_status()
-                content = response.json()['choices'][0]['message']['content']
-                if not isinstance(content, str) or not content.strip():
-                    raise ValueError('Empty provider response')
-                return content.strip(), provider, None
-        except httpx.HTTPStatusError as exc:
-            last_error = ('http', exc.response.status_code)
-            logger.warning(
-                'Institutional LLM provider %s returned HTTP %s.', provider, exc.response.status_code,
-            )
-        except Exception as exc:
-            last_error = ('error', type(exc).__name__)
-            logger.warning(
-                'Institutional LLM provider %s failed (%s).', provider, type(exc).__name__,
-            )
+                if status_code in {429, 500, 502, 503, 504} and attempt == 0:
+                    delay = 0.5
+                    retry_after = exc.response.headers.get('retry-after')
+                    if retry_after:
+                        try:
+                            delay = min(max(float(retry_after), 0.1), 2.0)
+                        except ValueError:
+                            pass
+                    await asyncio.sleep(delay)
+                    continue
+                break
+            except Exception as exc:
+                last_error = ('error', type(exc).__name__)
+                logger.warning(
+                    'Institutional LLM provider %s failed (%s).', provider, type(exc).__name__,
+                )
+                break
     return None, None, last_error
 
 
@@ -148,6 +165,8 @@ async def generate_institution_reply(
         '7. Do not include technical implementation details in user-facing responses.\n'
         '8. For action-oriented requests, explain the actual status: not started, awaiting confirmation, running, completed, failed.\n'
         '9. Never say "successfully submitted" unless the backend confirmed successful submission.\n'
+        '10. When a tool result has status "confirmation_required", clearly tell the user the action is prepared '
+        'and requires their explicit approval in the assistant UI; never claim it has already executed.\n'
     )
 
     messages = [
@@ -179,12 +198,27 @@ async def generate_institution_reply(
     return _grounded_fallback(question, tool_results, rag_context), 'deterministic-institution-fallback'
 
 
+def _sanitize_for_llm(value):
+    """Remove secret confirmation tokens before sending tool results to an LLM."""
+    if isinstance(value, dict):
+        return {
+            key: _sanitize_for_llm(item)
+            for key, item in value.items()
+            if key not in {'confirmation_token', '_confirmation_id'}
+        }
+    if isinstance(value, list):
+        return [_sanitize_for_llm(item) for item in value]
+    return value
+
+
 def _serialize_tool_results(tool_results: list[dict]) -> str:
     """Serialize tool results into a bounded JSON string for the LLM."""
     if not tool_results:
         return 'No tool results available.'
     try:
-        serialized = json.dumps(tool_results, ensure_ascii=False, default=str)
+        serialized = json.dumps(
+            _sanitize_for_llm(tool_results), ensure_ascii=False, default=str
+        )
         if len(serialized) > 24000:
             logger.warning('Tool results exceed context limit; truncating.')
             serialized = serialized[:24000] + '...'
@@ -215,6 +249,21 @@ def _grounded_fallback(
     Summarizes actual tool results without making new claims.
     """
     if not tool_results:
+        rag_text = (rag_context or {}).get('context', '') if isinstance(rag_context, dict) else ''
+        if rag_text:
+            lines = ["Here is what I found in your institution's documents:", '', rag_text]
+            sources = (rag_context or {}).get('sources') or []
+            if sources:
+                lines.append('\nSupported by document evidence:')
+                for src in sources[:5]:
+                    if isinstance(src, dict):
+                        lines.append(
+                            f"  - {src.get('citation_id', '')} {src.get('source_reference', '')}"
+                        )
+            lines.append(
+                "\nThis information comes from your institution's authorized documents only."
+            )
+            return '\n'.join(lines)
         return (
             'I could not retrieve any information for your request. '
             'Please try rephrasing or specify an FDR reference.'
@@ -226,6 +275,13 @@ def _grounded_fallback(
         success = result.get('success', False)
         data = result.get('data', {})
         error = result.get('error')
+
+        if result.get('status') == 'confirmation_required':
+            lines.append(
+                f'\n• {tool_name}: Action prepared but NOT executed yet. '
+                'It requires your explicit approval in the confirmation controls.'
+            )
+            continue
 
         if error:
             lines.append(f'\n• {tool_name}: {error}')

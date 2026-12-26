@@ -408,11 +408,11 @@ async def handle_get_institution_action_summary(
 
     # Group by lifecycle state
     state_counts = {}
-    rows = list((await session.scalars(
+    rows = (await session.execute(
         select(FDR.lifecycle_state, func.count(FDR.id))
         .where(FDR.institution_id == institution_id)
         .group_by(FDR.lifecycle_state)
-    )).all())
+    )).all()
     for state, count in rows:
         state_counts[state or 'unknown'] = count
 
@@ -439,21 +439,24 @@ async def handle_get_case_exceptions(
     ip: str,
     user_agent: str,
 ) -> DispatchResult:
-    from app.models.workflow import ExceptionItem
+    from app.models.workflow import ExceptionItem, WorkflowInstance
     from app.models.fdr import FDR
     from sqlalchemy import select
 
     institution_id = actor_user.institution_id
-    rows = list((await session.scalars(
-        select(ExceptionItem).join(FDR, FDR.id == ExceptionItem.fdr_id)
+    rows = (await session.execute(
+        select(ExceptionItem, FDR.fdr_number)
+        .join(WorkflowInstance, WorkflowInstance.id == ExceptionItem.workflow_instance_id)
+        .join(FDR, FDR.id == WorkflowInstance.fdr_id)
         .where(FDR.institution_id == institution_id)
         .order_by(ExceptionItem.created_at.desc()).limit(50)
-    )).all())
+    )).all()
 
     exceptions = []
-    for e in rows:
+    for e, fdr_number in rows:
         exceptions.append({
             'id': e.id,
+            'fdr_number': fdr_number,
             'reason_code': e.reason_code,
             'priority': e.priority,
             'status': e.status,
@@ -593,13 +596,14 @@ async def handle_get_maturity_forecast(
     user_agent: str,
 ) -> DispatchResult:
     from app.models.fdr import FDR
-    from datetime import date, timedelta
+    from app.core.clock import business_today
+    from datetime import timedelta
     from sqlalchemy import select
 
     institution_id = actor_user.institution_id
     days_ahead = min(arguments.get('days_ahead', 90), 365)
 
-    today = date.today()
+    today = business_today()
     soon = today + timedelta(days=days_ahead)
 
     rows = list((await session.scalars(
@@ -619,7 +623,7 @@ async def handle_get_maturity_forecast(
             'days_remaining': days_left,
             'amount': float(f.amount) if f.amount else None,
             'bank_name': f.bank_name,
-            'lifecycle_state': fdr.lifecycle_state if hasattr(f, 'lifecycle_state') else f.status,
+            'lifecycle_state': f.lifecycle_state or f.status,
         })
 
     return DispatchResult(

@@ -96,7 +96,7 @@ export function InstitutionRenewals() {
         ))}</tbody></table></div>}
         </div>
       </div>
-    </div>}
+    }
     {create.isError&&<ErrorState error={create.error} label="Renewal was not accepted; check eligibility and retry"/>}
     {uploadDoc.isError&&<ErrorState error={uploadDoc.error} label="Document upload failed"/>}</section>
   );
@@ -112,7 +112,7 @@ export function InstitutionNotifications(){
  const [read,setRead]=useState(()=>{try{return JSON.parse(localStorage.getItem('fdr-read-notifications')||'[]')}catch{return[]}});
  const rows=Array.isArray(q.data)?q.data:[];
  function mark(id){const next=[...new Set([...read,id])];setRead(next);localStorage.setItem('fdr-read-notifications',JSON.stringify(next));}
- return <section><h1 className="mb-5 text-3xl font-bold">Notifications</h1>{q.isLoading?<LoadingState label="Loading notifications"/>:q.isError?<ErrorState error={q.error} onRetry={()=>q.refetch()}/>:rows.length===0?<EmptyState title="You’re all caught up">Workflow and maturity updates will appear here.</EmptyState>:<ul className="space-y-3">{rows.map(n=><li key={n.id} className={`rounded-xl border bg-white p-4 ${read.includes(n.id)?'opacity-70':''}`}><div className="flex flex-wrap justify-between gap-2"><div><h2 className="font-semibold">{n.stage||n.type||'FDR update'} · FDR #{n.fdr_id}</h2><p className="text-sm text-slate-600">{n.status} · {n.channel} {n.sent_at?`· ${formatDate(n.sent_at)}`:''}</p></div>{!read.includes(n.id)&&<button onClick={()=>mark(n.id)} className="rounded border px-3 py-1.5 text-sm">Mark read</button></div></li>)}</ul>}</section>;
+ return <section><h1 className="mb-5 text-3xl font-bold">Notifications</h1>{q.isLoading?<LoadingState label="Loading notifications"/>:q.isError?<ErrorState error={q.error} onRetry={()=>q.refetch()}/>:rows.length===0?<EmptyState title="You’re all caught up">Workflow and maturity updates will appear here.</EmptyState>:<ul className="space-y-3">{rows.map(n=><li key={n.id} className={`rounded-xl border bg-white p-4 ${read.includes(n.id)?'opacity-70':''}`}><div className="flex flex-wrap justify-between gap-2"><div><h2 className="font-semibold">{n.stage||n.type||'FDR update'} · FDR #{n.fdr_id}</h2><p className="text-sm text-slate-600">{n.status} · {n.channel} {n.sent_at?`· ${formatDate(n.sent_at)}`:''}</p></div>{!read.includes(n.id)&&<button onClick={()=>mark(n.id)} className="rounded border px-3 py-1.5 text-sm">Mark read</button>}</div></li>)}</ul>}</section>;
 }
 
 export function InstitutionAssistant(){
@@ -157,8 +157,9 @@ export function InstitutionAssistant(){
      const{data}=await client.post('/institution/assistant/messages',{
        message: `Confirm: ${pendingConfirm.tool_name}`,
        conversation_id: conversationId,
-       _confirmation_id: confirmation_token,
-       _idempotency_key: crypto.randomUUID(),
+       confirmation_token: confirmation_token,
+       idempotency_key: crypto.randomUUID(),
+       approved: approved,
      });
      setConversationId(data.conversation_id||conversationId);
      setItems(x=>[...x,{
@@ -166,7 +167,10 @@ export function InstitutionAssistant(){
        text:data.reply,
        source_tag:data.source_tag,
        next_action:data.next_action,
+       citations:data.citations,
        execution_status:data.execution_status,
+       execution_status_detail:data.execution_status_detail,
+       tool_results:data.tool_results,
      }]);
      setPendingConfirm(null);
    }catch(x){setError(x);}finally{setBusy(false)}

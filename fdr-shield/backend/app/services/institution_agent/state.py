@@ -38,6 +38,7 @@ class InstitutionAssistantState(TypedDict, total=False):
     retrieved_documents: List[Dict[str, Any]]
     retrieved_records: List[Dict[str, Any]]
     evidence: List[Dict[str, Any]]
+    rag_context: Dict[str, Any]
 
     # Confirmation
     pending_confirmation: Optional[Dict[str, Any]]
@@ -46,6 +47,7 @@ class InstitutionAssistantState(TypedDict, total=False):
     # Execution
     tool_execution_results: List[Dict[str, Any]]
     execution_status: str
+    step_outputs: Dict[str, Any]
 
     # Output
     final_answer: str

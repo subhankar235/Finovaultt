@@ -28,13 +28,16 @@ from app.core.enums import LifecycleState, Role
 from app.core.exceptions import NotFound, PermissionDenied
 from app.models.discrepancy import Discrepancy
 from app.models.fdr import FDR
+from app.models.institution_tool_idempotency import InstitutionToolPendingAction
 from app.models.workflow import CorrectionRequest, VerificationRun, WorkflowInstance, WorkflowNodeExecution
 from app.core.clock import business_today
 import logging
 logger = logging.getLogger(__name__)
+from app.services.audit_service import record as audit_record
 from app.services.institution_agent.graph import run_institution_assistant_graph
 from app.services.institution_agent.state import InstitutionAssistantState
 from app.services.institution_llm_service import generate_institution_reply
+from app.services.institution_tools import dispatch
 from app.services.rag_service import assemble_context
 from app.services.institution_conversation import (
     save_conversation_message,
@@ -171,10 +174,12 @@ async def explain_discrepancy(session: AsyncSession, institution_id: int, fdr_re
     items = []
     for d in disc_rows:
         items.append({
-            'field': d.field_name,
+            'field': d.field,
             'declared_value': d.declared_value or 'not found in document',
             'extracted_value': d.extracted_value or 'not found in document',
+            'source': d.source,
             'severity': d.severity,
+            'resolved': d.resolved,
         })
 
     explanation = 'No discrepancies recorded.' if not items else f'Found {len(items)} discrepancy observation(s).'
@@ -333,12 +338,162 @@ def enforce_guardrails(text: str) -> str:
 # Message Handler Pipeline (LangGraph-based)
 # ---------------------------------------------------------------------------
 
+def _is_expired_timestamp(value: Any) -> bool:
+    if not value:
+        return False
+    if getattr(value, 'tzinfo', None) is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value < datetime.now(timezone.utc)
+
+
+async def _process_confirmation_message(
+    session: AsyncSession,
+    actor_user: Any,
+    message: str,
+    conv_id: str,
+    trace_id: str,
+    confirmation_token: str,
+    approved: Optional[bool],
+    idempotency_key: Optional[str],
+    ip: str,
+) -> dict:
+    """Handle an explicit approve/reject action for a pending tool call.
+
+    Approval executes the exact pending tool/arguments through the central
+    dispatcher with the single-use confirmation token. The planner is not
+    re-invoked, so confirming cannot silently change the approved operation.
+    """
+    pending = await session.scalar(
+        select(InstitutionToolPendingAction).where(
+            InstitutionToolPendingAction.confirmation_token == confirmation_token
+        )
+    )
+
+    tool_results: list[dict] = []
+    next_action = None
+    fdr_ref = None
+    tool_used = pending.tool_name if pending else None
+    execution_status_detail = None
+
+    if pending is None:
+        reply = (
+            'That confirmation request could not be found or is no longer valid. '
+            'Please start the action again.'
+        )
+        source_tag = 'deterministic-institution-fallback'
+        execution_status = 'confirmation_invalid'
+        execution_status_detail = 'not_found'
+    elif pending.user_id != int(actor_user.id) or pending.institution_id != actor_user.institution_id:
+        reply = 'That confirmation request is not valid for your account.'
+        source_tag = 'deterministic-institution-fallback'
+        execution_status = 'confirmation_unauthorized'
+        execution_status_detail = 'not_authorized'
+    elif pending.status != 'pending':
+        reply = f'That confirmation request has already been {pending.status}.'
+        source_tag = 'deterministic-institution-fallback'
+        execution_status = 'confirmation_consumed'
+        execution_status_detail = pending.status
+    elif _is_expired_timestamp(pending.expires_at):
+        pending.status = 'expired'
+        await session.flush()
+        reply = 'This confirmation request has expired. Please start the action again.'
+        source_tag = 'deterministic-institution-fallback'
+        execution_status = 'confirmation_expired'
+        execution_status_detail = 'expired'
+    elif approved is False:
+        pending.status = 'rejected'
+        pending.consumed_at = datetime.now(timezone.utc)
+        await session.flush()
+        await audit_record(
+            session,
+            int(actor_user.id),
+            'institution',
+            int(actor_user.institution_id),
+            'TOOL_CONFIRMATION_REJECTED',
+            ip,
+            {'tool_name': [None, pending.tool_name]},
+            institution_id=actor_user.institution_id,
+        )
+        reply = (
+            f'The requested action "{pending.tool_name}" was rejected and was not executed.'
+        )
+        source_tag = 'deterministic-institution-fallback'
+        execution_status = 'cancelled'
+        execution_status_detail = 'rejected'
+    else:
+        stored_args = dict(pending.arguments or {})
+        fdr_ref = stored_args.get('fdr_ref')
+        dispatch_args = {
+            key: value for key, value in stored_args.items()
+            if not str(key).startswith('_')
+        }
+        dispatch_args['_confirmation_id'] = confirmation_token
+        if idempotency_key:
+            dispatch_args['_idempotency_key'] = idempotency_key
+
+        result = await dispatch(
+            session=session,
+            tool_name=pending.tool_name,
+            arguments=dispatch_args,
+            actor_user=actor_user,
+            ip=ip,
+            trace_id=trace_id,
+        )
+        tool_results = [result.to_dict()]
+        data = result.data if isinstance(result.data, dict) else {}
+        next_action = data.get('next_action')
+        reply, source_tag = await generate_institution_reply(
+            question=message,
+            tool_results=tool_results,
+        )
+        reply = enforce_guardrails(reply)
+        if result.success:
+            execution_status = 'completed'
+            execution_status_detail = None
+        else:
+            execution_status = 'failed'
+            execution_status_detail = result.status
+
+    await save_conversation_message(
+        user_id=actor_user.id,
+        conversation_id=conv_id,
+        role='assistant',
+        content=reply,
+        metadata={
+            'source_tag': source_tag,
+            'tool_used': tool_used,
+            'execution_status': execution_status,
+        },
+    )
+
+    return {
+        'reply': reply,
+        'source_tag': source_tag,
+        'tool_used': tool_used,
+        'tool_results': tool_results,
+        'next_action': next_action,
+        'fdr_ref': fdr_ref,
+        'execution_status': execution_status,
+        'execution_status_detail': execution_status_detail,
+        'citations': [],
+        'trace_id': trace_id,
+        'conversation_id': conv_id,
+        'requires_confirmation': False,
+    }
+
+
 async def process_institution_message(
     session: AsyncSession,
     actor_user,
     message: str,
     fdr_ref: Optional[str] = None,
     conversation_id: Optional[str] = None,
+    *,
+    confirmation_token: Optional[str] = None,
+    approved: Optional[bool] = None,
+    idempotency_key: Optional[str] = None,
+    ip: str = '',
+    user_agent: str = '',
 ) -> dict:
     """Step 10.1: POST /institution/assistant/messages handler.
 
@@ -366,6 +521,20 @@ async def process_institution_message(
         content=message,
     )
 
+    # Explicit approval/rejection of a prepared state-changing action.
+    if confirmation_token:
+        return await _process_confirmation_message(
+            session=session,
+            actor_user=actor_user,
+            message=message,
+            conv_id=conv_id,
+            trace_id=trace_id,
+            confirmation_token=confirmation_token,
+            approved=approved,
+            idempotency_key=idempotency_key,
+            ip=ip,
+        )
+
     # Build initial state for the LangGraph
     state: InstitutionAssistantState = {
         'user_id': user_id,
@@ -384,6 +553,7 @@ async def process_institution_message(
         'retrieved_documents': [],
         'retrieved_records': [],
         'evidence': [],
+        'rag_context': {'context': '', 'sources': [], 'search_results': []},
         'pending_confirmation': None,
         'human_approval': None,
         'tool_execution_results': [],
@@ -396,11 +566,12 @@ async def process_institution_message(
         'step_count': 0,
         'max_steps': 10,
         'done': False,
-        # Internal context passed to agents (not part of state schema)
+        # Internal request context (bound to contextvars by the graph runner)
         '_actor_user': actor_user,
         '_session': session,
-        '_ip': '',
-        '_user_agent': '',
+        '_ip': ip,
+        '_user_agent': user_agent,
+        '_idempotency_key': idempotency_key,
     }
 
     # Run the LangGraph
@@ -414,11 +585,15 @@ async def process_institution_message(
 
     # Extract results from final state
     tool_results = final_state.get('tool_execution_results', [])
-    rag_context = {
+    rag_context = final_state.get('rag_context') or {
         'context': '',
         'sources': final_state.get('citations', []),
         'search_results': final_state.get('retrieved_documents', []),
     }
+    if not isinstance(rag_context, dict):
+        rag_context = {'context': '', 'sources': [], 'search_results': []}
+    if not rag_context.get('sources') and final_state.get('citations'):
+        rag_context = {**rag_context, 'sources': final_state.get('citations', [])}
 
     # Generate the final answer using the dedicated institutional LLM
     reply, source_tag = await generate_institution_reply(
@@ -431,6 +606,15 @@ async def process_institution_message(
     # Apply guardrails
     reply = enforce_guardrails(reply)
 
+    missing_information = list(final_state.get('missing_information', []) or [])
+    if missing_information:
+        reply = (
+            reply.rstrip()
+            + '\n\nPlease provide the missing information: '
+            + ', '.join(missing_information)
+            + '.'
+        )
+
     # Extract next_action from tool results
     next_action = None
     for result in tool_results:
@@ -438,6 +622,10 @@ async def process_institution_message(
         if isinstance(data, dict) and data.get('next_action'):
             next_action = data['next_action']
             break
+
+    execution_status = final_state.get('execution_status')
+    if execution_status in (None, '', 'pending'):
+        execution_status = 'error' if final_state.get('errors') else 'completed'
 
     # Save assistant response to conversation history
     await save_conversation_message(
@@ -448,7 +636,7 @@ async def process_institution_message(
         metadata={
             'source_tag': source_tag,
             'tool_used': final_state.get('intent', {}).get('name'),
-            'execution_status': final_state.get('execution_status'),
+            'execution_status': execution_status,
         },
     )
 
@@ -462,10 +650,10 @@ async def process_institution_message(
         'tool_results': tool_results,
         'next_action': next_action,
         'fdr_ref': resolved_fdr_ref,
-        'execution_status': final_state.get('execution_status'),
+        'execution_status': execution_status,
         'execution_status_detail': final_state.get('execution_status_detail'),
         'citations': final_state.get('citations', []),
         'trace_id': trace_id,
         'conversation_id': conv_id,
-        'requires_confirmation': final_state.get('execution_status') == 'awaiting_confirmation',
+        'requires_confirmation': execution_status == 'awaiting_confirmation',
     }

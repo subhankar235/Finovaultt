@@ -16,11 +16,19 @@ Responsibilities:
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
 from app.services.institution_agent.state import InstitutionAssistantState
 
 logger = logging.getLogger(__name__)
+
+_SIMPLE_QUERY_RE = re.compile(
+    r'^(?:hi|hello|hey|greetings|good\s+(?:morning|afternoon|evening))'
+    r'(?:\s+(?:there|assistant))?[\s!,.?]*$'
+    r'|^(?:help|what\s+can\s+you\s+do|who\s+are\s+you|what\s+are\s+you)[\s!?.,]*$',
+    re.I,
+)
 
 
 async def supervisor_agent(state: InstitutionAssistantState) -> InstitutionAssistantState:
@@ -59,14 +67,15 @@ async def supervisor_agent(state: InstitutionAssistantState) -> InstitutionAssis
     # Complex workflows: multi-step actions, FDR operations, state changes
 
     low = user_message.lower()
-    simple_keywords = {'hello', 'hi', 'help', 'what can you do', 'who are you', 'greeting'}
-    is_simple = any(k in low for k in simple_keywords) and len(user_message.split()) <= 5
+    is_simple = bool(_SIMPLE_QUERY_RE.fullmatch(user_message))
 
     if is_simple:
         # Simple query - route directly to response generation
         return {
             **state,
             'execution_plan': {'type': 'simple_query', 'requires_tools': False},
+            'execution_status': 'completed',
+            'execution_status_detail': None,
             'current_agent': 'memory_conversation',
             'agent_trace': agent_trace + [{
                 'agent': 'supervisor',

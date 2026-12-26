@@ -284,12 +284,22 @@ async def keyword_search(
     Good for exact matches on FDR numbers, institution names, and
     technical terms that may not match well semantically.
     """
-    # Convert query to tsquery format
-    query_words = query_text.strip().split()
+    # Convert query to tsquery format using only safe alphanumeric tokens.
+    # OR semantics improve recall for natural-language questions while
+    # ts_rank_cd still ranks chunks matching more terms higher.
+    query_words = [w for w in re.findall(r'[A-Za-z0-9]+', query_text.lower()) if len(w) > 1]
     if not query_words:
         return []
 
-    tsquery = ' & '.join(query_words)
+    # Deduplicate while preserving order and bound query size.
+    seen: set[str] = set()
+    unique_words = []
+    for word in query_words:
+        if word not in seen:
+            seen.add(word)
+            unique_words.append(word)
+    unique_words = unique_words[:16]
+    tsquery = ' | '.join(unique_words)
 
     stmt = (
         select(
@@ -318,9 +328,9 @@ async def keyword_search(
     if source_type:
         stmt = stmt.where(RAGDocument.source_type == source_type)
 
-    stmt = stmt.order_by(sa.func.ts_rank_cd(
-        sa.func.to_tsvector('english', RAGDocumentChunk.content),
-        sa.func.to_tsquery('english', tsquery),
+    stmt = stmt.order_by(func.ts_rank_cd(
+        func.to_tsvector('english', RAGDocumentChunk.content),
+        func.to_tsquery('english', tsquery),
     ).desc()).limit(top_k)
 
     rows = (await session.execute(stmt)).all()

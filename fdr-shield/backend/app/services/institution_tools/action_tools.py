@@ -38,7 +38,7 @@ async def _scoped_fdr_lookup(
     return candidates[0] if candidates else None
 
 
-async def _require_confirmation(
+def _require_confirmation(
     arguments: dict[str, Any], tool_name: str
 ) -> DispatchResult | None:
     """Check if explicit confirmation is provided for state-changing actions."""
@@ -104,11 +104,19 @@ async def handle_submit_correction(
             data={'correction_id': existing.id},
         )
 
+    from app.services.workflow_state_service import get_or_create_workflow
+    workflow = await get_or_create_workflow(session, fdr)
+    required_fields = (
+        list(corrected_fields.keys()) if isinstance(corrected_fields, dict)
+        else list(corrected_fields) if isinstance(corrected_fields, (list, tuple))
+        else []
+    )
     correction = CorrectionRequest(
+        workflow_instance_id=workflow.id,
         fdr_id=fdr.id,
         requested_by=actor_user.id,
         reason=reason,
-        required_fields=corrected_fields,
+        required_fields=required_fields,
         status='open',
     )
     session.add(correction)
@@ -119,6 +127,7 @@ async def handle_submit_correction(
         session, actor_user.id, 'correction_request', correction.id,
         'CORRECTION_SUBMITTED', ip,
         {'fdr_id': [None, fdr.id], 'reason': [None, reason]},
+        institution_id=actor_user.institution_id,
     )
     await session.commit()
 
@@ -170,15 +179,37 @@ async def handle_request_renewal(
             error=f'FDR "{fdr_ref}" not found or not accessible.',
         )
 
+    from datetime import date as _date, datetime as _datetime, timedelta as _timedelta
+
+    def _coerce_date(value: Any) -> _date | None:
+        if isinstance(value, _datetime):
+            return value.date()
+        if isinstance(value, _date):
+            return value
+        if isinstance(value, str) and value.strip():
+            try:
+                return _date.fromisoformat(value.strip()[:10])
+            except ValueError:
+                return None
+        return None
+
+    from app.core.clock import business_today
+    issue_date = _coerce_date(arguments.get('issue_date')) or business_today()
+    maturity_date = (
+        _coerce_date(arguments.get('maturity_date'))
+        or issue_date + _timedelta(days=365)
+    )
+
     from app.models.renewal import RenewalRequest
     renewal = RenewalRequest(
         original_fdr_id=fdr.id,
+        requested_by=actor_user.id,
         new_fdr_number=new_fdr_number,
         bank_name=bank_name,
         branch=arguments.get('branch', ''),
         amount=amount,
-        issue_date=arguments.get('issue_date'),
-        maturity_date=arguments.get('maturity_date'),
+        issue_date=issue_date,
+        maturity_date=maturity_date,
         holder=arguments.get('holder', ''),
         reason=arguments.get('reason', ''),
         status='submitted',
@@ -191,6 +222,7 @@ async def handle_request_renewal(
         session, actor_user.id, 'renewal_request', renewal.id,
         'RENEWAL_REQUESTED', ip,
         {'original_fdr_id': [None, fdr.id], 'new_fdr_number': [None, new_fdr_number]},
+        institution_id=actor_user.institution_id,
     )
     await session.commit()
 
@@ -253,18 +285,18 @@ async def handle_create_release_request(
     release = RefundRequest(
         fdr_id=fdr.id,
         requested_by=actor_user.id,
-        reason=reason,
-        bank_account_details=arguments.get('bank_account_details', {}),
-        status='submitted',
+        remarks=reason,
+        status='pending',
     )
     session.add(release)
     await session.flush()
 
     from app.services import audit_service
     await audit_service.record(
-        session, actor_user.id, 'release_request', release.id,
+        session, actor_user.id, 'refund', release.id,
         'RELEASE_REQUESTED', ip,
         {'fdr_id': [None, fdr.id], 'reason': [None, reason]},
+        institution_id=actor_user.institution_id,
     )
     await session.commit()
 
@@ -323,12 +355,12 @@ async def handle_cancel_release_request(
             error='Not authorized to cancel this release request.',
         )
 
-    if release.status not in ('submitted', 'under_review'):
+    if release.status not in ('pending', 'submitted', 'under_review'):
         return DispatchResult(
             success=False,
             tool_name='cancel_release_request',
             status='ineligible',
-            error='Only submitted or under review release requests can be cancelled.',
+            error='Only pending or under review release requests can be cancelled.',
         )
 
     release.status = 'cancelled'
@@ -336,9 +368,10 @@ async def handle_cancel_release_request(
 
     from app.services import audit_service
     await audit_service.record(
-        session, actor_user.id, 'release_request', release.id,
+        session, actor_user.id, 'refund', release.id,
         'RELEASE_CANCELLED', ip,
         {'status': ['submitted', 'cancelled']},
+        institution_id=actor_user.institution_id,
     )
     await session.commit()
 

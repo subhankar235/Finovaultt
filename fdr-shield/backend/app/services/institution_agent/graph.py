@@ -1,22 +1,15 @@
 """LangGraph assembly for the Institutional AI Assistant.
 
 Assembles all agents into a StateGraph with conditional routing.
-Uses a PostgreSQL-backed LangGraph checkpointer for persistent
-conversation state across turns and restarts.
 """
 
 from __future__ import annotations
 
-import asyncio
 import logging
-from contextlib import AsyncExitStack
 from typing import Any
 
-from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, StateGraph
 
-from app.agents.shared.checkpointer import postgres_connection_string
-from app.core.config import get_settings
 from app.services.institution_agent.state import InstitutionAssistantState
 from app.services.institution_agent.safety_validation import safety_validation_agent
 from app.services.institution_agent.supervisor import supervisor_agent
@@ -25,11 +18,12 @@ from app.services.institution_agent.tool_discovery import tool_discovery_agent
 from app.services.institution_agent.retrieval_context import retrieval_context_agent
 from app.services.institution_agent.tool_execution import tool_execution_agent
 from app.services.institution_agent.memory_conversation import memory_conversation_agent
+from app.services.institution_agent.runtime import (
+    bind_institution_runtime,
+    reset_institution_runtime,
+)
 
 logger = logging.getLogger(__name__)
-
-_pg_setup_done: set[str] = set()
-_pg_setup_lock = asyncio.Lock()
 
 
 def _route_after_safety(state: InstitutionAssistantState) -> str:
@@ -55,7 +49,7 @@ def _route_after_intent(state: InstitutionAssistantState) -> str:
     if missing:
         return 'memory_conversation'  # Ask clarification
     plan = state.get('execution_plan', {})
-    if plan.get('requires_tools') or state.get('selected_tools'):
+    if plan.get('requires_tools') or plan.get('requires_rag') or state.get('selected_tools'):
         return 'tool_discovery'
     return 'memory_conversation'
 
@@ -63,9 +57,10 @@ def _route_after_intent(state: InstitutionAssistantState) -> str:
 def _route_after_discovery(state: InstitutionAssistantState) -> str:
     """Route after tool discovery."""
     selected = state.get('selected_tools', [])
-    if not selected:
-        return 'retrieval_context'  # No tools, just retrieve context
-    return 'retrieval_context'  # Always retrieve context first
+    plan = state.get('execution_plan', {})
+    if not selected and not plan.get('requires_rag'):
+        return 'memory_conversation'  # No tools and no RAG needed
+    return 'retrieval_context'
 
 
 def _route_after_retrieval(state: InstitutionAssistantState) -> str:
@@ -192,30 +187,6 @@ def build_institution_assistant_graph():
     return graph
 
 
-async def _get_postgres_checkpointer(database_url: str):
-    """Create and setup a PostgreSQL LangGraph checkpointer, falling back
-    to MemorySaver if PostgreSQL is unavailable."""
-    from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
-    async with AsyncExitStack() as stack:
-        checkpointer = None
-        try:
-            checkpointer = await stack.enter_async_context(
-                AsyncPostgresSaver.from_conn_string(database_url)
-            )
-            if database_url not in _pg_setup_done:
-                async with _pg_setup_lock:
-                    if database_url not in _pg_setup_done:
-                        await checkpointer.setup()
-                        _pg_setup_done.add(database_url)
-        except Exception as exc:
-            logger.warning(
-                'PostgreSQL LangGraph checkpointer unavailable (%s); continuing with in-memory checkpointer.',
-                type(exc).__name__,
-            )
-            checkpointer = MemorySaver()
-        return checkpointer
-
-
 async def run_institution_assistant_graph(
     state: InstitutionAssistantState,
     *,
@@ -226,9 +197,13 @@ async def run_institution_assistant_graph(
 
     Returns the final state after graph execution.
 
-    Uses a persistent PostgreSQL checkpointer by default so conversation
-    and execution state survives restarts. Falls back to MemorySaver if
-    PostgreSQL is unavailable.
+    Conversation persistence is handled by the separate conversation service
+    (institution_conversation.py). No LangGraph checkpointer is used by default,
+    which avoids database connection issues with the Neon pooler URL.
+
+    Runtime-only objects (actor_user, SQLAlchemy session, request metadata) are
+    bound through contextvars instead of graph state so they survive LangGraph's
+    state-schema filtering and never need to be serialized by a checkpointer.
     """
     graph = build_institution_assistant_graph()
 
@@ -236,12 +211,18 @@ async def run_institution_assistant_graph(
     if thread_id:
         config['configurable'] = {'thread_id': thread_id}
 
-    if checkpointer is not None:
-        app = graph.compile(checkpointer=checkpointer)
-    else:
-        # Use PostgreSQL checkpointer by default
-        database_url = postgres_connection_string(get_settings().database_url)
-        cp = await _get_postgres_checkpointer(database_url)
-        app = graph.compile(checkpointer=cp)
+    graph_input = {
+        key: value for key, value in state.items()
+        if not isinstance(key, str) or not key.startswith('_')
+    }
 
-    return await app.ainvoke(state, config=config)
+    tokens = bind_institution_runtime(state)
+    try:
+        if checkpointer is not None:
+            app = graph.compile(checkpointer=checkpointer)
+        else:
+            app = graph.compile()
+
+        return await app.ainvoke(graph_input, config=config)
+    finally:
+        reset_institution_runtime(tokens)

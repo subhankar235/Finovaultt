@@ -52,7 +52,12 @@ async def assistant_messages(
     from app.core.config import get_settings
     await enforce_rate_limit('institution-assistant',f'{user.id}:{get_client_ip(request)}',get_settings().rate_limit_assistant_per_minute,60)
     result = await institution_assistant_service.process_institution_message(
-        session, user, body.message, body.fdr_ref, body.conversation_id
+        session, user, body.message, body.fdr_ref, body.conversation_id,
+        confirmation_token=body.confirmation_token,
+        approved=body.approved,
+        idempotency_key=body.idempotency_key,
+        ip=get_client_ip(request),
+        user_agent=request.headers.get('user-agent', '')[:255],
     )
     return {
         'reply': result['reply'],
