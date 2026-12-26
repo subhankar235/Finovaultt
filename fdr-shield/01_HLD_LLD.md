@@ -1,7 +1,7 @@
 # NidhiTrack: HLD & LLD
 
 AI-powered centralized Security Deposit & FDR management portal for AICTE.
-Stack: **FastAPI + React (Vite)**, PostgreSQL, Redis + Celery, MinIO (S3), optional OCR/LLM providers, **demo bank gateway**. OCR.space is the configured OCR provider in the development environment; Ollama Vision remains an optional adapter. The separate agent LLM provider is disabled until configured. Without usable provider credentials, manual field entry and deterministic assistant/ML fallbacks remain available. The default installation has no torch/GPU/ML dependencies.
+Stack: **FastAPI + React (Vite)**, PostgreSQL, Redis + Celery, MinIO (S3), optional OCR/LLM providers, **demo bank gateway**. OCR.space is the configured OCR provider in the development environment; Ollama Vision remains an optional adapter. The separate agent LLM provider is disabled until configured. RAG embeddings use Gemini Embedding API (`gemini-embedding-001`, 768 dimensions) when `GEMINI_API_KEY` is configured. Without embedding credentials, the application starts and logs that RAG semantic search is unavailable; embedding requests fail clearly. The default installation has no torch/GPU/ML dependencies.
 
 ---
 

@@ -13,6 +13,7 @@ practical and does not touch existing production data.
 from alembic import op
 import sqlalchemy as sa
 from sqlalchemy import inspect
+from pgvector.sqlalchemy import Vector
 
 revision = '0037_rag_vector_search'
 down_revision = '0036_renewal_alerts_notifications'
@@ -34,6 +35,15 @@ def _tables_exist() -> set:
     inspector = inspect(conn)
     try:
         return set(inspector.get_table_names())
+    except Exception:
+        return set()
+
+
+def _columns_exist(table_name: str) -> set:
+    conn = op.get_bind()
+    inspector = inspect(conn)
+    try:
+        return {column['name'] for column in inspector.get_columns(table_name)}
     except Exception:
         return set()
 
@@ -90,7 +100,7 @@ def upgrade() -> None:
             sa.Column('chunk_index', sa.Integer(), nullable=False),
             sa.Column('content', sa.Text(), nullable=False),
             sa.Column('content_hash', sa.String(length=64), nullable=False),
-            sa.Column('embedding', sa.Vector(384), nullable=False),
+            sa.Column('embedding', Vector(384), nullable=False),
             sa.Column('embedding_model', sa.String(length=100), nullable=False),
             sa.Column('page_number', sa.Integer(), nullable=True),
             sa.Column('section_name', sa.String(length=255), nullable=True),
@@ -114,7 +124,8 @@ def upgrade() -> None:
 
     # --- indexes on existing tables ---
     document_idx = _indexes_exist('documents')
-    if 'ix_documents_institution_id' not in document_idx:
+    document_columns = _columns_exist('documents')
+    if 'institution_id' in document_columns and 'ix_documents_institution_id' not in document_idx:
         op.create_index('ix_documents_institution_id', 'documents',
                         ['institution_id'])
 
@@ -134,4 +145,4 @@ def downgrade() -> None:
     op.drop_table('rag_documents')
     op.execute('DROP EXTENSION IF EXISTS vector')
     op.drop_index('ix_fdrs_institution_id', table_name='fdrs')
-    op.drop_index('ix_documents_institution_id', table_name='documents')
+    op.execute('DROP INDEX IF EXISTS ix_documents_institution_id')

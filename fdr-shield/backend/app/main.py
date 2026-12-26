@@ -11,6 +11,11 @@ from app.api.v1.router import api_router
 logger = logging.getLogger(__name__)
 
 async def on_startup():
+    if not get_settings().gemini_api_key.strip():
+        logger.warning(
+            'GEMINI_API_KEY is not configured; RAG document embedding and '
+            'semantic search will be unavailable until it is set.'
+        )
     try:
         import asyncio
         from app.integrations.storage_client import ensure_bucket

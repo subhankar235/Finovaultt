@@ -32,5 +32,5 @@ langgraph>=0.2,<1
 langgraph-checkpoint-postgres>=2.0,<4
 psycopg[binary]>=3.2,<4
 pgvector>=0.2.0  # PostgreSQL vector extension for RAG
-sentence-transformers>=2.2.0  # Local sentence embeddings for RAG
+google-genai>=1.0.0  # Gemini Embedding API for RAG
 google-auth>=2.20  # Google ID token verification for Google Sign-In
