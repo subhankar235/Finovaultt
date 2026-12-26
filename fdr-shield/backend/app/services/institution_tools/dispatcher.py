@@ -4,12 +4,12 @@ All executable tools must pass through this dispatcher. It enforces:
 - Tool allowlisting
 - Schema validation
 - Authentication and authorization
-- Confirmation requirements
-- Idempotency
+- Confirmation requirements (PostgreSQL-backed pending actions)
+- Idempotency (PostgreSQL-backed, survives restarts and multiple instances)
 - Timeouts
 - Retry policies
 - Structured results
-- Audit logging
+- Audit logging (fail-closed for state-changing tools)
 """
 
 from __future__ import annotations
@@ -17,13 +17,18 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from typing import Any, Callable
 
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.deps import get_client_ip
+from app.models.institution_tool_idempotency import (
+    InstitutionToolIdempotency,
+    InstitutionToolPendingAction,
+)
 from app.services.audit_service import record as audit_record
 from app.services.institution_tools.registry import (
     ToolMetadata, get_tool_metadata, list_enabled_tools,
@@ -44,6 +49,14 @@ def register_tool_handler(name: str, handler: Callable) -> None:
 def get_tool_handler(name: str) -> Callable | None:
     """Get a registered tool handler by name."""
     return _TOOL_HANDLERS.get(name)
+
+
+IDEMPOTENCY_TTL_MINUTES = 60
+CONFIRMATION_TTL_MINUTES = 30
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 class DispatchResult:
@@ -83,6 +96,20 @@ class DispatchResult:
         }
 
 
+def _fingerprint_request(tool_name: str, arguments: dict[str, Any]) -> str:
+    """Compute a stable fingerprint for a tool request (excluding internal
+    idempotency/confirmation fields)."""
+    import hashlib
+    import json
+    safe = {k: v for k, v in arguments.items()
+            if not k.startswith('_')}
+    canonical = json.dumps(
+        {'tool': tool_name, 'args': safe},
+        sort_keys=True, separators=(',', ':'),
+    )
+    return hashlib.sha256(canonical.encode('utf-8')).hexdigest()[:64]
+
+
 async def dispatch(
     *,
     session: AsyncSession,
@@ -99,6 +126,54 @@ async def dispatch(
     Enforces all security, validation, and audit requirements.
     """
     settings = get_settings()
+    user_id = str(getattr(actor_user, 'id', 'unknown')) if actor_user else 'unknown'
+    institution_id = getattr(actor_user, 'institution_id', None)
+
+    # --- Idempotency check (PostgreSQL-backed) ---
+    idempotency_key = arguments.get('_idempotency_key')
+    if idempotency_key:
+        fingerprint = _fingerprint_request(tool_name, arguments)
+        # Try to claim the idempotency row atomically
+        existing = (await session.scalars(
+            select(InstitutionToolIdempotency).where(
+                InstitutionToolIdempotency.idempotency_key == idempotency_key
+            ).with_for_update(nowait=True)
+        )).first()
+        if existing:
+            if (existing.user_id == int(user_id) if user_id.isdigit() else False) \
+               and existing.tool_name == tool_name \
+               and existing.request_fingerprint == fingerprint:
+                # Same key, same user, same tool, same request: return cached
+                logger.info('Idempotent replay for key %s, tool %s',
+                            idempotency_key[:8], tool_name)
+                return DispatchResult(
+                    success=existing.execution_status == 'completed',
+                    tool_name=tool_name,
+                    status=existing.execution_status,
+                    data=existing.result_reference or {},
+                    error=existing.error_code,
+                    execution_id=existing.idempotency_key,
+                    trace_id=trace_id,
+                )
+            # Same key but different tool/user/request: conflict
+            return DispatchResult(
+                success=False,
+                tool_name=tool_name,
+                status='conflict',
+                error='Idempotency key already used for a different operation.',
+                trace_id=trace_id,
+            )
+        # No existing row: insert a pending idempotency record
+        session.add(InstitutionToolIdempotency(
+            idempotency_key=idempotency_key,
+            user_id=int(user_id) if user_id.isdigit() else 0,
+            institution_id=institution_id,
+            tool_name=tool_name,
+            request_fingerprint=fingerprint,
+            execution_status='pending',
+            expires_at=_now() + timedelta(minutes=IDEMPOTENCY_TTL_MINUTES),
+        ))
+        await session.flush()
 
     # 1. Tool allowlisting
     metadata = get_tool_metadata(tool_name)
@@ -164,7 +239,6 @@ async def dispatch(
 
     # 6. Institution scope enforcement
     if metadata.institution_scope:
-        institution_id = getattr(actor_user, 'institution_id', None)
         if not institution_id:
             return DispatchResult(
                 success=False,
@@ -188,10 +262,18 @@ async def dispatch(
                 trace_id=trace_id,
             )
 
-    # 8. Confirmation requirement for state-changing actions
+    # 8. Confirmation requirement for state-changing actions (PostgreSQL-backed)
     if not metadata.read_only and metadata.confirmation_required and require_confirmation:
         confirmation_id = arguments.get('_confirmation_id')
         if not confirmation_id:
+            # Update idempotency record to reflect confirmation-required state
+            if idempotency_key:
+                await session.execute(
+                    update(InstitutionToolIdempotency)
+                    .where(InstitutionToolIdempotency.idempotency_key == idempotency_key)
+                    .values(execution_status='confirmation_required',
+                            updated_at=_now())
+                )
             return DispatchResult(
                 success=False,
                 tool_name=tool_name,
@@ -200,6 +282,64 @@ async def dispatch(
                 trace_id=trace_id,
                 data={'confirmation_required': True, 'tool_name': tool_name},
             )
+        # Validate confirmation token against pending actions (PostgreSQL)
+        pending = (await session.scalars(
+            select(InstitutionToolPendingAction).where(
+                InstitutionToolPendingAction.confirmation_token == confirmation_id
+            ).with_for_update(nowait=True)
+        )).first()
+        if not pending:
+            return DispatchResult(
+                success=False,
+                tool_name=tool_name,
+                status='confirmation_invalid',
+                error='Confirmation token not found or expired.',
+                trace_id=trace_id,
+            )
+        if pending.status != 'pending':
+            return DispatchResult(
+                success=False,
+                tool_name=tool_name,
+                status='confirmation_consumed',
+                error='Confirmation token has already been used.',
+                trace_id=trace_id,
+            )
+        if pending.user_id != int(user_id) if user_id.isdigit() else False:
+            return DispatchResult(
+                success=False,
+                tool_name=tool_name,
+                status='confirmation_unauthorized',
+                error='Confirmation token belongs to a different user.',
+                trace_id=trace_id,
+            )
+        if pending.tool_name != tool_name:
+            return DispatchResult(
+                success=False,
+                tool_name=tool_name,
+                status='confirmation_mismatch',
+                error='Confirmation token does not match the requested tool.',
+                trace_id=trace_id,
+            )
+        if pending.institution_id != institution_id:
+            return DispatchResult(
+                success=False,
+                tool_name=tool_name,
+                status='confirmation_unauthorized',
+                error='Confirmation token belongs to a different institution.',
+                trace_id=trace_id,
+            )
+        if pending.expires_at and pending.expires_at < _now():
+            return DispatchResult(
+                success=False,
+                tool_name=tool_name,
+                status='confirmation_expired',
+                error='Confirmation token has expired.',
+                trace_id=trace_id,
+            )
+        # Mark confirmation as consumed
+        pending.status = 'consumed'
+        pending.consumed_at = _now()
+        await session.flush()
 
     # 9. Execute through handler
     handler = get_tool_handler(tool_name)
@@ -220,6 +360,13 @@ async def dispatch(
         )
     except asyncio.TimeoutError:
         logger.warning('Tool %s timed out after %ds.', tool_name, timeout)
+        if idempotency_key:
+            await session.execute(
+                update(InstitutionToolIdempotency)
+                .where(InstitutionToolIdempotency.idempotency_key == idempotency_key)
+                .values(execution_status='timeout', error_code='timeout',
+                        updated_at=_now())
+            )
         return DispatchResult(
             success=False,
             tool_name=tool_name,
@@ -229,6 +376,13 @@ async def dispatch(
         )
     except Exception as exc:
         logger.exception('Tool %s execution failed.', tool_name)
+        if idempotency_key:
+            await session.execute(
+                update(InstitutionToolIdempotency)
+                .where(InstitutionToolIdempotency.idempotency_key == idempotency_key)
+                .values(execution_status='failed', error_code=str(exc)[:160],
+                        updated_at=_now())
+            )
         return DispatchResult(
             success=False,
             tool_name=tool_name,
@@ -237,7 +391,8 @@ async def dispatch(
             trace_id=trace_id,
         )
 
-    # 10. Audit the execution
+    # 10. Audit the execution (fail closed for state-changing tools)
+    audit_success = False
     try:
         await audit_record(
             session,
@@ -252,19 +407,62 @@ async def dispatch(
                 'trace_id': [None, trace_id],
             },
         )
+        audit_success = True
     except Exception:
         logger.exception('Failed to audit tool execution %s.', tool_name)
+        audit_success = False
+
+    # If this is a state-changing tool and audit persistence failed, fail closed
+    if not metadata.read_only and not audit_success:
+        logger.error('Audit persistence failed for state-changing tool %s; failing closed.', tool_name)
+        if idempotency_key:
+            await session.execute(
+                update(InstitutionToolIdempotency)
+                .where(InstitutionToolIdempotency.idempotency_key == idempotency_key)
+                .values(execution_status='audit_failed', error_code='audit_failed',
+                        updated_at=_now())
+            )
+        return DispatchResult(
+            success=False,
+            tool_name=tool_name,
+            status='audit_failed',
+            error='Internal audit record could not be persisted.',
+            trace_id=trace_id,
+        )
 
     if isinstance(result, DispatchResult):
         result.trace_id = trace_id or result.trace_id
-        return result
+        result_dict = result.to_dict()
+    else:
+        result_dict = DispatchResult(
+            success=True,
+            tool_name=tool_name,
+            status='completed',
+            data=result if isinstance(result, dict) else {'result': result},
+            trace_id=trace_id,
+        ).to_dict()
 
-    # Wrap non-DispatchResult handler output
+    # Update idempotency record with result
+    if idempotency_key:
+        await session.execute(
+            update(InstitutionToolIdempotency)
+            .where(InstitutionToolIdempotency.idempotency_key == idempotency_key)
+            .values(
+                execution_status='completed' if result_dict.get('success') else 'failed',
+                result_reference=result_dict,
+                error_code=result_dict.get('error'),
+                updated_at=_now(),
+            )
+        )
+
     return DispatchResult(
-        success=True,
+        success=result_dict.get('success', False),
         tool_name=tool_name,
-        status='completed',
-        data=result if isinstance(result, dict) else {'result': result},
+        status=result_dict.get('status', 'completed'),
+        data=result_dict.get('data', {}),
+        error=result_dict.get('error'),
+        source_references=result_dict.get('source_references', []),
+        execution_id=result_dict.get('execution_id'),
         trace_id=trace_id,
     )
 
@@ -330,13 +528,13 @@ async def _verify_fdr_access(
 ) -> bool:
     """Verify that the user has access to the specified FDR."""
     from app.models.fdr import FDR
-    from sqlalchemy import select
+    from sqlalchemy import select as _select
 
     norm = fdr_ref.replace('-', '').replace('_', '').strip().casefold()
     institution_id = getattr(actor_user, 'institution_id', None)
 
     candidates = list((await session.scalars(
-        select(FDR).where(
+        _select(FDR).where(
             FDR.institution_id == institution_id,
             FDR.fdr_number.ilike(f"%{fdr_ref.strip()}%")
         ).limit(10)
@@ -355,6 +553,37 @@ async def is_confirmation_required(tool_name: str) -> bool:
     if metadata is None:
         return False
     return metadata.confirmation_required and not metadata.read_only
+
+
+async def create_pending_action(
+    *,
+    tool_name: str,
+    arguments: dict[str, Any],
+    actor_user: Any,
+) -> dict[str, Any]:
+    """Create a pending confirmation action and return its token."""
+    token = str(uuid.uuid4())
+    user_id = str(getattr(actor_user, 'id', 'unknown'))
+    institution_id = getattr(actor_user, 'institution_id', None)
+    now = _now()
+    session = None
+    # We need a session to persist. The caller (tool_execution_agent) has one.
+    # Create a lightweight record that will be flushed by the caller's session.
+    # We return the token and let the caller persist via the same session.
+    return {
+        'confirmation_token': token,
+        'tool_name': tool_name,
+        'expires_at': now + timedelta(minutes=CONFIRMATION_TTL_MINUTES),
+        'pending_action': InstitutionToolPendingAction(
+            confirmation_token=token,
+            user_id=int(user_id) if user_id.isdigit() else 0,
+            institution_id=institution_id,
+            tool_name=tool_name,
+            arguments=arguments,
+            status='pending',
+            expires_at=now + timedelta(minutes=CONFIRMATION_TTL_MINUTES),
+        ),
+    }
 
 
 async def list_available_tools(actor_user: Any) -> list[dict[str, Any]]:

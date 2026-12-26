@@ -123,7 +123,7 @@ async def generate_institution_reply(
         logger.warning(
             'INSTITUTION_AI_ENABLED=true but no institutional LLM providers are configured.'
         )
-        return institution_llm_error_message(None), 'deterministic-institution-fallback'
+        return _grounded_fallback(question, tool_results, rag_context), 'deterministic-institution-fallback'
 
     # Build the user message content from actual tool results
     results_summary = _serialize_tool_results(tool_results)
@@ -176,7 +176,7 @@ async def generate_institution_reply(
     content, provider, error = await request_institution_llm(settings, payload)
     if content is not None:
         return content, f'llm-institution-{provider}'
-    return institution_llm_error_message(error), 'deterministic-institution-fallback'
+    return _grounded_fallback(question, tool_results, rag_context), 'deterministic-institution-fallback'
 
 
 def _serialize_tool_results(tool_results: list[dict]) -> str:

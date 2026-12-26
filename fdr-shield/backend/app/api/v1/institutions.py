@@ -56,13 +56,17 @@ async def assistant_messages(
     )
     return {
         'reply': result['reply'],
+        'source_tag': result.get('source_tag'),
         'tool_used': result.get('tool_used'),
+        'tool_results': result.get('tool_results'),
         'next_action': result.get('next_action'),
         'fdr_ref': result.get('fdr_ref'),
         'execution_status': result.get('execution_status'),
+        'execution_status_detail': result.get('execution_status_detail'),
         'citations': result.get('citations'),
         'trace_id': result.get('trace_id'),
         'conversation_id': result.get('conversation_id'),
+        'requires_confirmation': result.get('requires_confirmation', False),
     }
 
 

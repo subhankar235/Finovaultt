@@ -37,10 +37,14 @@ class AssistantMessageRequest(BaseModel):
 
 class AssistantMessageResponse(BaseModel):
     reply: str
+    source_tag: str | None = None
     tool_used: str | None = None
+    tool_results: list | None = None
     next_action: str | None = None
     fdr_ref: str | None = None
     execution_status: str | None = None
+    execution_status_detail: str | None = None
     citations: list | None = None
     trace_id: str | None = None
     conversation_id: str | None = None
+    requires_confirmation: bool = False
