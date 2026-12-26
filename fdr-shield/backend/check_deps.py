@@ -1,8 +1,9 @@
 try:
-    from sentence_transformers import SentenceTransformer
-    print("sentence-transformers OK")
+    from google import genai
+    from google.genai import types
+    print("google-genai OK")
 except Exception as e:
-    print("sentence-transformers NOT available:", e)
+    print("google-genai NOT available:", e)
 try:
     import pgvector
     print("pgvector OK")

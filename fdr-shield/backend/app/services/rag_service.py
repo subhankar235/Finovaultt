@@ -28,7 +28,7 @@ from app.core.database import SessionLocal
 from app.core.enums import Role
 from app.models.fdr import FDR
 from app.models.rag_document import RAGDocument, RAGDocumentChunk
-from app.services.embedding_service import embed_text, embed_texts, get_embedding_dim
+from app.services.embedding_service import embed_documents, embed_query
 
 logger = logging.getLogger(__name__)
 
@@ -89,7 +89,7 @@ def _chunk_text(
 
 async def _embed_chunks(chunks: List[str]) -> List[List[float]]:
     """Embed a list of text chunks."""
-    return await embed_texts(chunks)
+    return await embed_documents(chunks)
 
 
 async def _store_chunks(
@@ -151,7 +151,7 @@ async def ingest_document(
         return existing
 
     settings = get_settings()
-    embedding_model = getattr(settings, 'embedding_model', 'sentence-transformers/all-MiniLM-L6-v2')
+    embedding_model = settings.embedding_model
 
     document = RAGDocument(
         document_type=document_type,
@@ -164,7 +164,7 @@ async def ingest_document(
         section_name=section_name,
         content_hash=content_hash,
         embedding_model=embedding_model,
-        embedding_version=getattr(settings, 'embedding_model_version', '1.0'),
+        embedding_version=f'{settings.embedding_model}-{settings.embedding_dimensions}',
         processing_status='processing',
         access_scope=access_scope or ('institution' if institution_id else 'aicte'),
     )
@@ -178,7 +178,7 @@ async def ingest_document(
         await session.commit()
         return document
 
-    embeddings = await embed_texts(chunks)
+    embeddings = await embed_documents(chunks)
     await _store_chunks(session, document, chunks, embeddings)
 
     document.processing_status = 'completed'
@@ -209,7 +209,7 @@ async def semantic_search(
 
     Returns chunks ranked by cosine similarity, filtered by tenant scope.
     """
-    query_embedding = await embed_text(query_text)
+    query_embedding = await embed_query(query_text)
 
     # Build base query
     stmt = (
@@ -220,6 +220,7 @@ async def semantic_search(
         )
         .join(RAGDocument, RAGDocument.id == RAGDocumentChunk.document_id)
         .where(RAGDocument.processing_status == 'completed')
+        .where(RAGDocumentChunk.embedding.is_not(None))
     )
 
     # Apply tenant isolation

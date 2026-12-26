@@ -39,6 +39,15 @@ def _tables_exist() -> set:
         return set()
 
 
+def _columns_exist(table_name: str) -> set:
+    conn = op.get_bind()
+    inspector = inspect(conn)
+    try:
+        return {column['name'] for column in inspector.get_columns(table_name)}
+    except Exception:
+        return set()
+
+
 def upgrade() -> None:
     conn = op.get_bind()
 
@@ -115,7 +124,8 @@ def upgrade() -> None:
 
     # --- indexes on existing tables ---
     document_idx = _indexes_exist('documents')
-    if 'ix_documents_institution_id' not in document_idx:
+    document_columns = _columns_exist('documents')
+    if 'institution_id' in document_columns and 'ix_documents_institution_id' not in document_idx:
         op.create_index('ix_documents_institution_id', 'documents',
                         ['institution_id'])
 
@@ -135,4 +145,4 @@ def downgrade() -> None:
     op.drop_table('rag_documents')
     op.execute('DROP EXTENSION IF EXISTS vector')
     op.drop_index('ix_fdrs_institution_id', table_name='fdrs')
-    op.drop_index('ix_documents_institution_id', table_name='documents')
+    op.execute('DROP INDEX IF EXISTS ix_documents_institution_id')

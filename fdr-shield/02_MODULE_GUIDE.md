@@ -156,6 +156,19 @@ configuration (Groq API key, model, provider routing) and its own tool registry.
 - RAG integration via pgvector hybrid search (semantic + keyword + RRF).
 - LangGraph checkpointer for resumable workflows.
 
+### RAG embedding provider
+
+RAG document chunks and retrieval queries use the official `google-genai`
+Gemini Embedding API (`gemini-embedding-001`, `EMBEDDING_DIMENSIONS=768`).
+Configure `GEMINI_API_KEY` in the backend environment; it is separate from the
+Command Center and Institutional Assistant LLM keys. Migration
+`0039_gemini_rag_embeddings` adds a new nullable 768-dimensional pgvector
+column and leaves legacy 384-dimensional vectors untouched. After applying
+migrations, run `python scripts/reindex_rag_embeddings.py` to populate Gemini
+vectors for existing chunks. The script preserves document/chunk content and
+metadata and updates embedding provenance only. Do not drop legacy data
+without an approved retention decision.
+
 ### mock_bank_api/ (DEMO, separate service)
 `main.py` mounts `banks/sbi.py`, `pnb.py`, `hdfc.py`; `store.py` loads `data/seed_fdrs.json`. Each bank may return slightly different field names; `bank_verification_service` normalizes them to `BankVerifyResponse`. **Never call real bank APIs.**
 

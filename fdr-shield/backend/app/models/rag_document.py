@@ -110,7 +110,15 @@ class RAGDocumentChunk(Base):
     chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
     content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
-    embedding: Mapped[Any] = mapped_column(Vector(384), nullable=False)
+    # Preserved legacy MiniLM vector; new ingestion leaves this empty.
+    legacy_embedding: Mapped[Any | None] = mapped_column(
+        'embedding', Vector(384), nullable=True
+    )
+    # New Gemini vectors live beside the legacy 384-dimension `embedding`
+    # column until documents are explicitly re-indexed.
+    embedding: Mapped[Any | None] = mapped_column(
+        'embedding_gemini', Vector(768), nullable=True
+    )
     embedding_model: Mapped[str] = mapped_column(String(100), nullable=False)
     page_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
     section_name: Mapped[str | None] = mapped_column(String(255), nullable=True)

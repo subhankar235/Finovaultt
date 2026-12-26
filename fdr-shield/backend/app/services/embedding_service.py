@@ -1,81 +1,145 @@
-"""Embedding service using sentence-transformers for RAG.
-
-Loads a local sentence-transformers model (default: all-MiniLM-L6-v2,
-384-dimensional embeddings) and provides async embedding generation for
-document chunks. The model name and dimensions are configurable via
-environment variables.
-"""
+"""Async Gemini Embedding API service for RAG document and query vectors."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from typing import List, Optional
+import random
+from typing import Any
+
+from google import genai
+from google.genai import types
 
 from app.core.config import get_settings
 
 logger = logging.getLogger(__name__)
 
-_model: Optional[object] = None
-_model_name: Optional[str] = None
-_embedding_dim: Optional[int] = None
+_client: Any = None
+_client_key: str | None = None
+BATCH_SIZE = 50
 
 
-def _get_model():
-    """Lazy-load the sentence-transformers model."""
-    global _model, _model_name, _embedding_dim
-    if _model is not None:
-        return _model, _model_name, _embedding_dim
-
+def _get_client():
+    """Create one reusable Gemini SDK client for the configured API key."""
+    global _client, _client_key
     settings = get_settings()
-    model_name = getattr(settings, 'embedding_model', 'sentence-transformers/all-MiniLM-L6-v2')
-
-    try:
-        from sentence_transformers import SentenceTransformer
-
-        _model = SentenceTransformer(model_name)
-        _model_name = model_name
-        # Determine embedding dimension by encoding a test string
-        test_embedding = _model.encode(['test'], convert_to_numpy=True)
-        _embedding_dim = int(test_embedding.shape[1])
-        logger.info(
-            'Loaded embedding model %s with dimension %d',
-            model_name,
-            _embedding_dim,
-        )
-        return _model, _model_name, _embedding_dim
-    except Exception as exc:
-        logger.exception('Failed to load embedding model %s', model_name)
-        raise RuntimeError(f'Embedding model {model_name} could not be loaded: {exc}') from exc
+    key = settings.gemini_api_key.strip()
+    if not key:
+        raise RuntimeError('GEMINI_API_KEY is required for RAG embeddings.')
+    if _client is None or _client_key != key:
+        _client = genai.Client(api_key=key)
+        _client_key = key
+    return _client
 
 
-async def embed_texts(texts: List[str]) -> List[List[float]]:
-    """Embed a list of texts using the configured sentence-transformers model.
+def _status_code(exc: Exception) -> int | None:
+    for value in (getattr(exc, 'status_code', None), getattr(exc, 'code', None),
+                  getattr(getattr(exc, 'response', None), 'status_code', None)):
+        try:
+            if value is not None:
+                return int(value)
+        except (TypeError, ValueError):
+            continue
+    return None
 
-    Returns a list of embedding vectors (list of floats). Runs the CPU-bound
-    encoding in a thread pool to avoid blocking the event loop.
-    """
+
+def _retry_after(exc: Exception) -> float | None:
+    response = getattr(exc, 'response', None)
+    headers = getattr(response, 'headers', None)
+    if headers:
+        value = headers.get('Retry-After') or headers.get('retry-after')
+        try:
+            return max(0.0, float(value))
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+async def _embed_batch(texts: list[str], task_type: str) -> list[list[float]]:
+    settings = get_settings()
+    client = _get_client()
+    last_error: Exception | None = None
+    for attempt in range(settings.embedding_max_retries):
+        try:
+            response = await client.aio.models.embed_content(
+                model=settings.embedding_model,
+                contents=texts if task_type == 'RETRIEVAL_DOCUMENT' else texts[0],
+                config=types.EmbedContentConfig(
+                    task_type=task_type,
+                    output_dimensionality=settings.embedding_dimensions,
+                ),
+            )
+        except Exception as exc:
+            last_error = exc
+            code = _status_code(exc)
+            transient = code in {429, 500, 502, 503, 504} or isinstance(
+                exc, (TimeoutError, ConnectionError, asyncio.TimeoutError)
+            )
+            if not transient or attempt + 1 >= settings.embedding_max_retries:
+                logger.warning(
+                    'Gemini embedding request failed (task=%s, status=%s, attempt=%d).',
+                    task_type, code or 'unknown', attempt + 1,
+                )
+                raise RuntimeError(
+                    f'Gemini embedding request failed (status={code or "unknown"}).'
+                ) from exc
+            delay = _retry_after(exc)
+            if delay is None:
+                delay = settings.embedding_retry_base_seconds * (2 ** attempt)
+                delay += random.uniform(0, min(1.0, delay * 0.2))
+            logger.warning(
+                'Temporary Gemini embedding failure (status=%s); retry %d/%d in %.1fs.',
+                code or 'unknown', attempt + 1, settings.embedding_max_retries - 1, delay,
+            )
+            await asyncio.sleep(delay)
+            continue
+
+        vectors = [
+            list(embedding.values or [])
+            for embedding in (getattr(response, 'embeddings', None) or [])
+        ]
+        if len(vectors) != len(texts):
+            raise RuntimeError(
+                f'Gemini returned {len(vectors)} embeddings for {len(texts)} inputs.'
+            )
+        for vector in vectors:
+            if len(vector) != settings.embedding_dimensions:
+                raise RuntimeError(
+                    'Gemini embedding dimension mismatch: expected '
+                    f'{settings.embedding_dimensions}, received {len(vector)}.'
+                )
+        return vectors
+    raise RuntimeError('Gemini embedding request failed.') from last_error
+
+
+async def embed_documents(texts: list[str]) -> list[list[float]]:
+    """Embed documents in ordered batches of at most 50 strings."""
     if not texts:
         return []
-
-    model, _model_name, _embedding_dim = _get_model()
-
-    def _encode() -> List[List[float]]:
-        embeddings = model.encode(texts, convert_to_numpy=True, show_progress_bar=False)
-        return embeddings.tolist()
-
-    loop = asyncio.get_event_loop()
-    return await loop.run_in_executor(None, _encode)
+    if any(not isinstance(value, str) or not value.strip() for value in texts):
+        raise ValueError('Document embedding inputs must be non-empty strings.')
+    vectors: list[list[float]] = []
+    for start in range(0, len(texts), BATCH_SIZE):
+        vectors.extend(await _embed_batch(texts[start:start + BATCH_SIZE], 'RETRIEVAL_DOCUMENT'))
+    return vectors
 
 
-async def embed_text(text: str) -> List[float]:
-    """Embed a single text string."""
-    result = await embed_texts([text])
-    return result[0] if result else []
+async def embed_query(query: str) -> list[float]:
+    """Embed one non-empty retrieval query."""
+    if not isinstance(query, str) or not query.strip():
+        raise ValueError('Embedding query must be a non-empty string.')
+    return (await _embed_batch([query], 'RETRIEVAL_QUERY'))[0]
+
+
+# Compatibility aliases for existing internal callers.
+async def embed_texts(texts: list[str]) -> list[list[float]]:
+    return await embed_documents(texts)
+
+
+async def embed_text(text: str) -> list[float]:
+    return await embed_query(text)
 
 
 def get_embedding_dim() -> int:
-    """Return the embedding dimension, loading the model if needed."""
-    _get_model()
-    assert _embedding_dim is not None
-    return _embedding_dim
+    """Return the configured embedding dimension without making an API call."""
+    return get_settings().embedding_dimensions

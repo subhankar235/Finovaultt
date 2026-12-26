@@ -94,6 +94,13 @@ class Settings(BaseSettings):
     ml_anomaly_demo: bool = False
     google_client_id: str = ''
 
+    # Gemini embeddings for RAG (separate from the command LLM configuration).
+    gemini_api_key: str = ''
+    embedding_model: str = 'gemini-embedding-001'
+    embedding_dimensions: int = 768
+    embedding_max_retries: int = 4
+    embedding_retry_base_seconds: float = 1.0
+
     # ==========================================
     # INSTITUTIONAL AI ASSISTANT — LLM CONFIG
     # Dedicated configuration separate from AICTE Command Center
@@ -160,6 +167,14 @@ class Settings(BaseSettings):
             raise ValueError('ACCESS_TOKEN_MINUTES and REFRESH_TOKEN_DAYS must be positive.')
         if not 1 <= self.command_read_concurrency <= 32:
             raise ValueError('COMMAND_READ_CONCURRENCY must be between 1 and 32.')
+        if self.embedding_dimensions != 768:
+            raise ValueError(
+                'EMBEDDING_DIMENSIONS must be 768 for the current pgvector schema.'
+            )
+        if self.embedding_max_retries < 1:
+            raise ValueError('EMBEDDING_MAX_RETRIES must be at least 1.')
+        if self.embedding_retry_base_seconds <= 0:
+            raise ValueError('EMBEDDING_RETRY_BASE_SECONDS must be positive.')
         self.jwt_algorithm=self.jwt_algorithm.strip().upper()
         if self.jwt_algorithm not in {'HS256','HS384','HS512'}:
             raise ValueError('JWT_ALGORITHM must be one of HS256, HS384, or HS512.')
