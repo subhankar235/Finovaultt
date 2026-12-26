@@ -95,6 +95,7 @@ export function InstitutionRenewals() {
           <tr key={r.id} className="border-t"><td className="p-3">#{r.original_fdr_id}</td><td className="p-3">{r.replacement_fdr_id?<span className="font-semibold">#{r.replacement_fdr_id}</span>:'—'}</td><td className="p-3">{formatINR(r.amount)}</td><td className="p-3">{formatDate(r.maturity_date)}</td><td className="p-3"><StatusPill status={r.status}/></td><td className="p-3 text-sm">{r.created_at?new Date(r.created_at).toLocaleString():'—'}</td></tr>
         ))}</tbody></table></div>}
         </div>
+      </div>
     </div>}
     {create.isError&&<ErrorState error={create.error} label="Renewal was not accepted; check eligibility and retry"/>}
     {uploadDoc.isError&&<ErrorState error={uploadDoc.error} label="Document upload failed"/>}</section>
@@ -111,93 +112,185 @@ export function InstitutionNotifications(){
  const [read,setRead]=useState(()=>{try{return JSON.parse(localStorage.getItem('fdr-read-notifications')||'[]')}catch{return[]}});
  const rows=Array.isArray(q.data)?q.data:[];
  function mark(id){const next=[...new Set([...read,id])];setRead(next);localStorage.setItem('fdr-read-notifications',JSON.stringify(next));}
- return <section><h1 className="mb-5 text-3xl font-bold">Notifications</h1>{q.isLoading?<LoadingState label="Loading notifications"/>:q.isError?<ErrorState error={q.error} onRetry={()=>q.refetch()}/>:rows.length===0?<EmptyState title="You’re all caught up">Workflow and maturity updates will appear here.</EmptyState>:<ul className="space-y-3">{rows.map(n=><li key={n.id} className={`rounded-xl border bg-white p-4 ${read.includes(n.id)?'opacity-70':''}`}><div className="flex flex-wrap justify-between gap-2"><div><h2 className="font-semibold">{n.stage||n.type||'FDR update'} · FDR #{n.fdr_id}</h2><p className="text-sm text-slate-600">{n.status} · {n.channel} {n.sent_at?`· ${formatDate(n.sent_at)}`:''}</p></div>{!read.includes(n.id)&&<button onClick={()=>mark(n.id)} className="rounded border px-3 py-1.5 text-sm">Mark read</button>}</div></li>)}</ul>}</section>;
+ return <section><h1 className="mb-5 text-3xl font-bold">Notifications</h1>{q.isLoading?<LoadingState label="Loading notifications"/>:q.isError?<ErrorState error={q.error} onRetry={()=>q.refetch()}/>:rows.length===0?<EmptyState title="You’re all caught up">Workflow and maturity updates will appear here.</EmptyState>:<ul className="space-y-3">{rows.map(n=><li key={n.id} className={`rounded-xl border bg-white p-4 ${read.includes(n.id)?'opacity-70':''}`}><div className="flex flex-wrap justify-between gap-2"><div><h2 className="font-semibold">{n.stage||n.type||'FDR update'} · FDR #{n.fdr_id}</h2><p className="text-sm text-slate-600">{n.status} · {n.channel} {n.sent_at?`· ${formatDate(n.sent_at)}`:''}</p></div>{!read.includes(n.id)&&<button onClick={()=>mark(n.id)} className="rounded border px-3 py-1.5 text-sm">Mark read</button></div></li>)}</ul>}</section>;
 }
 
 export function InstitutionAssistant(){
- const[open,setOpen]=useState(false),[message,setMessage]=useState(''),[items,setItems]=useState([]),[busy,setBusy]=useState(false),[error,setError]=useState(null),[conversationId,setConversationId]=useState(null);
+ const[open,setOpen]=useState(false),[message,setMessage]=useState(''),[items,setItems]=useState([]),[busy,setBusy]=useState(false),[error,setError]=useState(null),[conversationId,setConversationId]=useState(null),[pendingConfirm,setPendingConfirm]=useState(null);
  const opener=useRef(null),messageInput=useRef(null);
  useEffect(()=>{if(!open)return;messageInput.current?.focus();const onKey=e=>{if(e.key==='Escape')setOpen(false)};window.addEventListener('keydown',onKey);return()=>{window.removeEventListener('keydown',onKey);opener.current?.focus?.()}},[open]);
- async function send(e){e.preventDefault();if(!message.trim())return;const text=message.trim();setItems(x=>[...x,{role:'user',text}]);setMessage('');setBusy(true);setError(null);try{const{data}=await client.post('/institution/assistant/messages',{message:text,conversation_id:conversationId});setConversationId(data.conversation_id||conversationId);setItems(x=>[...x,{role:'assistant',text:data.reply,next_action:data.next_action,citations:data.citations,execution_status:data.execution_status}]);}catch(x){setError(x);}finally{setBusy(false)}}
+
+ async function send(e){
+   e.preventDefault();
+   if(!message.trim())return;
+   const text=message.trim();
+   setItems(x=>[...x,{role:'user',text}]);
+   setMessage('');
+   setBusy(true);
+   setError(null);
+   try{
+     const{data}=await client.post('/institution/assistant/messages',{message:text,conversation_id:conversationId});
+     setConversationId(data.conversation_id||conversationId);
+     setItems(x=>[...x,{
+       role:'assistant',
+       text:data.reply,
+       source_tag:data.source_tag,
+       next_action:data.next_action,
+       citations:data.citations,
+       execution_status:data.execution_status,
+       execution_status_detail:data.execution_status_detail,
+       tool_results:data.tool_results,
+       requires_confirmation:data.requires_confirmation,
+       pending_confirm: data.requires_confirmation ? data.tool_results?.find(r=>r.status==='confirmation_required')?.data : null,
+     }]);
+     if(data.requires_confirmation){
+       setPendingConfirm(data.tool_results?.find(r=>r.status==='confirmation_required')?.data);
+     }
+   }catch(x){setError(x);}finally{setBusy(false)}
+ }
+
+ async function handleConfirm(approved){
+   if(!pendingConfirm)return;
+   const confirmation_token = pendingConfirm.confirmation_token;
+   setBusy(true);
+   try{
+     const{data}=await client.post('/institution/assistant/messages',{
+       message: `Confirm: ${pendingConfirm.tool_name}`,
+       conversation_id: conversationId,
+       _confirmation_id: confirmation_token,
+       _idempotency_key: crypto.randomUUID(),
+     });
+     setConversationId(data.conversation_id||conversationId);
+     setItems(x=>[...x,{
+       role:'assistant',
+       text:data.reply,
+       source_tag:data.source_tag,
+       next_action:data.next_action,
+       execution_status:data.execution_status,
+     }]);
+     setPendingConfirm(null);
+   }catch(x){setError(x);}finally{setBusy(false)}
+ }
+
  return (
-  <>
-   <button
-    ref={opener}
-    aria-label="Open institution assistance"
-    onClick={()=>setOpen(true)}
-    className="fixed bottom-5 right-5 z-30 rounded-full bg-indigo-950 px-5 py-3 font-semibold text-white shadow-lg"
-   >
-    Ask assistant
-   </button>
-   {open&&(
-    <div
-     className="fixed inset-0 z-40 flex justify-end bg-slate-950/30"
-     onMouseDown={e=>e.target===e.currentTarget&&setOpen(false)}
+   <>
+    <button
+     ref={opener}
+     aria-label="Open institution assistance"
+     onClick={()=>setOpen(true)}
+     className="fixed bottom-5 right-5 z-30 rounded-full bg-indigo-950 px-5 py-3 font-semibold text-white shadow-lg"
     >
-     <aside
-      role="dialog"
-      aria-modal="true"
-      aria-label="Institution assistance"
-      className="flex h-full w-full max-w-lg flex-col bg-white shadow-2xl"
+     Ask assistant
+    </button>
+    {open&&(
+     <div
+      className="fixed inset-0 z-40 flex justify-end bg-slate-950/30"
+      onMouseDown={e=>e.target===e.currentTarget&&setOpen(false)}
      >
-      <div className="flex items-center justify-between border-b p-4">
-       <div>
-        <AiAvatar size="md" isActive={busy} className="mr-4" />
+      <aside
+       role="dialog"
+       aria-modal="true"
+       aria-label="Institution assistance"
+       className="flex h-full w-full max-w-lg flex-col bg-white shadow-2xl"
+      >
+       <div className="flex items-center justify-between border-b p-4">
         <div>
-         <h2 className="font-bold">Institution assistant</h2>
-         <p className="text-xs text-slate-600">Case context is limited to your institution</p>
+         <AiAvatar size="md" isActive={busy} className="mr-4" />
+         <div>
+          <h2 className="font-bold">Institution assistant</h2>
+          <p className="text-xs text-slate-600">Case context is limited to your institution</p>
+         </div>
+         <button
+          onClick={()=>setOpen(false)}
+          aria-label="Close assistant"
+          className="rounded border px-3 py-1"
+         >
+          Close
+         </button>
         </div>
-        <button
-         onClick={()=>setOpen(false)}
-         aria-label="Close assistant"
-         className="rounded border px-3 py-1"
-        >
-         Close
-        </button>
        </div>
-      </div>
-      <div className="flex-1 space-y-3 overflow-auto p-4" aria-live="polite">
-       {!items.length&&(
-        <p className="text-sm text-slate-600">
-         Ask about case status, actions, discrepancies, deadlines, renewals, or release requirements.
-        </p>
-       )}
-       {items.map((m,i)=>(
-        <article
-         key={i}
-         className={`rounded-lg p-3 ${m.role==='user'?'ml-8 bg-indigo-50':'mr-4 bg-slate-100'}`}
+       <div className="flex-1 space-y-3 overflow-auto p-4" aria-live="polite">
+        {!items.length&&(
+         <p className="text-sm text-slate-600">
+          Ask about case status, actions, discrepancies, deadlines, renewals, or release requirements.
+         </p>
+        )}
+        {items.map((m,i)=>{
+          const statusColor = m.execution_status === 'completed' ? 'text-emerald-700 bg-emerald-50' :
+                             m.execution_status === 'awaiting_confirmation' ? 'text-amber-700 bg-amber-50' :
+                             m.execution_status === 'partial_failure' || m.execution_status === 'missing_arguments' ? 'text-rose-700 bg-rose-50' :
+                             'text-slate-600 bg-slate-100';
+          return (
+           <article key={i} className={`rounded-lg p-3 ${m.role==='user'?'ml-8 bg-indigo-50':'mr-4'}`}>
+            <p className="whitespace-pre-wrap text-sm">{m.text}</p>
+            {m.source_tag && (
+             <p className="mt-1 text-xs text-slate-500"><span className="font-semibold">Source:</span> {m.source_tag}</p>
+            )}
+            {m.next_action&&(
+             <p className="mt-2 border-t pt-2 text-sm"><b>Next action:</b> {m.next_action}</p>
+            )}
+            {m.execution_status && (
+             <p className={`mt-1 text-xs font-semibold ${statusColor}`}>
+              Execution: {m.execution_status}{m.execution_status_detail ? ` · ${m.execution_status_detail}` : ''}
+             </p>
+            )}
+            {m.citations?.length && (
+             <div className="mt-2 border-t pt-2">
+              <p className="text-xs font-semibold text-slate-600">Sources:</p>
+              <ul className="mt-1 text-xs text-slate-600 space-y-1">
+               {m.citations.map((c,ci)=><li key={ci} className="pl-2">{c.source_reference || c.citation_id || ci+1}</li>)}
+              </ul>
+             </div>
+            )}
+            {m.tool_results?.length && (
+             <div className="mt-2 border-t pt-2">
+              <p className="text-xs font-semibold text-slate-600">Tool results:</p>
+              <ul className="mt-1 text-xs text-slate-600 space-y-1">
+               {m.tool_results.map((r,ri)=><li key={ri} className="pl-2">
+                <b>{r.tool_name}:</b> {r.status}{r.error ? ` · ${r.error}` : ''}
+               </li>)}
+              </ul>
+             </div>
+            )}
+            {m.requires_confirmation && m.pending_confirm && (
+             <div className="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-3">
+              <p className="text-xs font-semibold text-amber-800">Confirmation required</p>
+              <p className="text-xs text-amber-700 mt-1">{m.pending_confirm.tool_name || 'Action'} requires your explicit approval.</p>
+              <div className="mt-2 flex gap-2">
+               <button onClick={()=>handleConfirm(true)} className="flex-1 rounded bg-emerald-600 px-3 py-1.5 text-xs text-white">Approve</button>
+               <button onClick={()=>handleConfirm(false)} className="flex-1 rounded bg-rose-600 px-3 py-1.5 text-xs text-white">Reject</button>
+              </div>
+              {m.pending_confirm.expires_at && (
+               <p className="text-[10px] text-amber-600 mt-1">Expires: {m.pending_confirm.expires_at}</p>
+              )}
+             </div>
+           )}
+           </article>
+          );
+        })}
+        {busy&&<p role="status">Assistant is checking your institution’s records…</p>}
+        {error&&<ErrorState error={error} label="Assistant request failed" />}
+       </div>
+       <form onSubmit={send} className="flex gap-2 border-t p-4">
+        <label className="sr-only" htmlFor="assistant-message">Message</label>
+        <input
+         ref={messageInput}
+         id="assistant-message"
+         value={message}
+         onChange={e=>setMessage(e.target.value)}
+         className="min-w-0 flex-1 rounded-lg border p-3"
+         placeholder="Ask about one of your FDRs"
+        />
+        <button
+         disabled={busy||!message.trim()}
+         className="rounded-lg bg-indigo-950 px-4 font-semibold text-white"
         >
-         <p className="whitespace-pre-wrap text-sm">{m.text}</p>
-         {m.next_action&&(
-          <p className="mt-2 border-t pt-2 text-sm">
-           <b>Next action:</b> {m.next_action}
-          </p>
-         )}
-        </article>
-       ))}
-       {busy&&<p role="status">Assistant is checking your institution’s records…</p>}
-       {error&&<ErrorState error={error} label="Assistant request failed" />}
-      </div>
-      <form onSubmit={send} className="flex gap-2 border-t p-4">
-       <label className="sr-only" htmlFor="assistant-message">Message</label>
-       <input
-        ref={messageInput}
-        id="assistant-message"
-        value={message}
-        onChange={e=>setMessage(e.target.value)}
-        className="min-w-0 flex-1 rounded-lg border p-3"
-        placeholder="Ask about one of your FDRs"
-       />
-       <button
-        disabled={busy||!message.trim()}
-        className="rounded-lg bg-indigo-950 px-4 font-semibold text-white"
-       >
-        Send
-       </button>
-      </form>
-     </aside>
-    </div>
-   )}
-  </>
+         Send
+        </button>
+       </form>
+      </aside>
+     </div>
+    )}
+   </>
  );
 }

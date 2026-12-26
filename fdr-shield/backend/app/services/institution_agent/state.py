@@ -28,6 +28,7 @@ class InstitutionAssistantState(TypedDict, total=False):
     resolved_references: Dict[str, Any]
     missing_information: List[str]
     execution_plan: Dict[str, Any]
+    execution_status_detail: Optional[str]
 
     # Tool discovery
     discovered_tools: List[Dict[str, Any]]

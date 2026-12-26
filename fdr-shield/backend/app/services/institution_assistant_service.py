@@ -457,11 +457,15 @@ async def process_institution_message(
 
     return {
         'reply': reply,
+        'source_tag': source_tag,
         'tool_used': final_state.get('intent', {}).get('name'),
+        'tool_results': tool_results,
         'next_action': next_action,
         'fdr_ref': resolved_fdr_ref,
         'execution_status': final_state.get('execution_status'),
+        'execution_status_detail': final_state.get('execution_status_detail'),
         'citations': final_state.get('citations', []),
         'trace_id': trace_id,
         'conversation_id': conv_id,
+        'requires_confirmation': final_state.get('execution_status') == 'awaiting_confirmation',
     }

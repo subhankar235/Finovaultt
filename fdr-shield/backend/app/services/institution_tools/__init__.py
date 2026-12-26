@@ -24,6 +24,7 @@ from app.services.institution_tools.dispatcher import (
     DispatchResult,
     is_confirmation_required,
     list_available_tools,
+    create_pending_action,
 )
 
 # Import all tool modules to register their handlers
@@ -47,4 +48,5 @@ __all__ = [
     'DispatchResult',
     'is_confirmation_required',
     'list_available_tools',
+    'create_pending_action',
 ]

@@ -11,11 +11,12 @@ import threading
 import time
 from app.core.config import get_settings
 from app.core.exceptions import RateLimitError
+from app.core.redis_config import get_redis_client
 
 logger=logging.getLogger(__name__)
 _lock=threading.Lock()
 _local:dict[str,deque[float]]={}
-_SCRIPT="""
+_SCRIPT="""\
 local n=redis.call('INCR',KEYS[1])
 if n==1 then redis.call('EXPIRE',KEYS[1],ARGV[1]) end
 return n
@@ -26,10 +27,8 @@ async def enforce_rate_limit(scope: str, identity: str, limit: int, window_secon
     digest=hashlib.sha256(identity.encode('utf-8')).hexdigest()[:24]
     key=f'fdr-rate:{scope}:{digest}'
     try:
-        from redis import Redis
-        redis=Redis.from_url(get_settings().redis_url,decode_responses=True,socket_connect_timeout=.25,socket_timeout=.25)
+        redis=await get_redis_client()
         count=await asyncio.to_thread(redis.eval,_SCRIPT,1,key,window_seconds)
-        await asyncio.to_thread(redis.close)
         if int(count)>limit: raise RateLimitError('Too many requests. Please try again shortly.')
         return
     except RateLimitError: raise

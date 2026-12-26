@@ -6,6 +6,7 @@ from app.core.config import get_settings
 from app.core.database import check_database, classify_database_error, close_database
 from app.core.middleware import AuditMiddleware, CSRFMiddleware, add_request_id
 from app.core.exceptions import register_exception_handlers
+from app.core.redis_config import redis_health_check, close_redis
 from app.api.v1.router import api_router
 
 logger = logging.getLogger(__name__)
@@ -43,6 +44,12 @@ async def database_health(request: Request):
     return {'status': 'ready', 'database': {'status': 'ok'}}
 
 
+async def redis_health(request: Request):
+    result = await redis_health_check()
+    status_code = 200 if result.get('ping') else 503
+    return JSONResponse(status_code=status_code, content=result)
+
+
 def create_app()->FastAPI:
     app=FastAPI(title='NidhiTrack',version='1.0.0')
     settings=get_settings()
@@ -55,6 +62,8 @@ def create_app()->FastAPI:
     app.add_api_route('/',health,methods=['GET']); app.add_api_route('/health',health,methods=['GET'])
     app.add_api_route('/health/ready',database_health,methods=['GET'])
     app.add_api_route('/health/database',database_health,methods=['GET'])
+    app.add_api_route('/health/redis',redis_health,methods=['GET'])
     app.add_event_handler('startup',on_startup); app.add_event_handler('shutdown',close_database)
+    app.add_event_handler('shutdown',close_redis)
     return app
 app=create_app()
