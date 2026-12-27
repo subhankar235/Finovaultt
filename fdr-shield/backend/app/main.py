@@ -3,7 +3,12 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from app.core.config import get_settings
-from app.core.database import check_database, classify_database_error, close_database
+from app.core.database import (
+    DatabaseSchemaError,
+    check_database,
+    classify_database_error,
+    close_database,
+)
 from app.core.middleware import AuditMiddleware, CSRFMiddleware, add_request_id
 from app.core.exceptions import register_exception_handlers
 from app.core.redis_config import redis_health_check, close_redis
@@ -36,11 +41,14 @@ async def database_health(request: Request):
         logger.warning('database_health_failed', extra={
             'request_id': request_id, 'failure_category': category,
         })
-        return JSONResponse(status_code=503, content={
+        content = {
             'status': 'not_ready',
             'database': {'status': 'unavailable', 'category': category},
             'request_id': request_id,
-        })
+        }
+        if isinstance(exc, DatabaseSchemaError):
+            content['database']['missing_tables'] = list(exc.missing_tables)
+        return JSONResponse(status_code=503, content=content)
     return {'status': 'ready', 'database': {'status': 'ok'}}
 
 

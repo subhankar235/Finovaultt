@@ -4,7 +4,6 @@ When Redis is temporarily unavailable a bounded per-process sliding window remai
 active and reports degraded operation through logs; deployments should use Redis.
 """
 from collections import deque
-import asyncio
 import hashlib
 import logging
 import threading
@@ -28,12 +27,18 @@ async def enforce_rate_limit(scope: str, identity: str, limit: int, window_secon
     key=f'fdr-rate:{scope}:{digest}'
     try:
         redis=await get_redis_client()
-        count=await asyncio.to_thread(redis.eval,_SCRIPT,1,key,window_seconds)
+        # redis.asyncio methods must be awaited on the event loop. Calling eval
+        # via to_thread merely creates a coroutine in the worker thread and
+        # leaves it unawaited, silently forcing every request into fallback.
+        count=await redis.eval(_SCRIPT,1,key,window_seconds)
         if int(count)>limit: raise RateLimitError('Too many requests. Please try again shortly.')
         return
     except RateLimitError: raise
-    except Exception:
-        logger.warning('Redis rate limiter unavailable; applying per-worker fallback',extra={'scope':scope})
+    except Exception as exc:
+        logger.warning(
+            'Redis rate limiter unavailable; applying per-process fallback',
+            extra={'scope':scope, 'failure_type':type(exc).__name__},
+        )
     now=time.monotonic()
     with _lock:
         bucket=_local.setdefault(key,deque())

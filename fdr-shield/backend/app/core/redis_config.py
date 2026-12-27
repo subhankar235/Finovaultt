@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import ssl
+import threading
 from typing import Any
 from urllib.parse import urlparse, urlunparse, parse_qsl, urlencode
 
@@ -19,6 +20,7 @@ from app.core.config import get_settings
 logger = logging.getLogger(__name__)
 
 _redis_pool: Any = None
+_redis_pool_lock = threading.Lock()
 
 
 def _normalize_redis_url(raw_url: str) -> str:
@@ -90,18 +92,22 @@ async def get_redis_client() -> Redis:
     """Get or create a shared Redis client with connection pooling."""
     global _redis_pool
     if _redis_pool is None:
-        url = get_redis_url()
-        ssl_kwargs = _ssl_context_from_url() or {}
-        _redis_pool = Redis.from_url(
-            url,
-            decode_responses=True,
-            socket_connect_timeout=5,
-            socket_timeout=5,
-            socket_keepalive=True,
-            health_check_interval=30,
-            max_connections=20,
-            **ssl_kwargs,
-        )
+        # Construction is synchronous and does not connect. Guard it with a
+        # thread lock so concurrent first requests do not leak extra pools.
+        with _redis_pool_lock:
+            if _redis_pool is None:
+                url = get_redis_url()
+                ssl_kwargs = _ssl_context_from_url() or {}
+                _redis_pool = Redis.from_url(
+                    url,
+                    decode_responses=True,
+                    socket_connect_timeout=5,
+                    socket_timeout=5,
+                    socket_keepalive=True,
+                    health_check_interval=30,
+                    max_connections=20,
+                    **ssl_kwargs,
+                )
     return _redis_pool
 
 
@@ -125,7 +131,8 @@ async def redis_health_check() -> dict[str, Any]:
         result['ping'] = bool(pong)
     except Exception as exc:
         logger.warning('Redis health check failed: %s', type(exc).__name__)
-        result['error'] = f'{type(exc).__name__}: {str(exc)[:200]}'
+        # Exception strings from clients can contain URLs or deployment detail.
+        result['error'] = type(exc).__name__
     return result
 
 
@@ -133,8 +140,9 @@ async def close_redis() -> None:
     """Close the shared Redis connection pool."""
     global _redis_pool
     if _redis_pool is not None:
+        pool = _redis_pool
+        _redis_pool = None
         try:
-            await _redis_pool.close()
+            await pool.aclose()
         except Exception:
             logger.exception('Error closing Redis pool.')
-        _redis_pool = None
