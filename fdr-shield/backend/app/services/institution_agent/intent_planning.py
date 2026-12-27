@@ -1,19 +1,24 @@
 """Agent 2 — Intent and Planning Agent.
 
-Supports both LLM-based structured tool planning (primary) and
-regex-based deterministic planning (fallback).
+Supports LLM-based structured tool planning (primary) and a dynamic
+catalog-metadata fallback planner. No hardcoded question-to-tool mappings
+exist: both planners choose from the live registered tool catalog, filtered
+by the authenticated actor's permissions.
 
 The LLM receives the user request, authenticated user context,
 institution context, available tool catalog, and permissions, and
 returns a validated structured execution plan. If the LLM is
-unavailable or returns invalid output, the existing regex-based
-intent planner is used as a safe fallback.
+unavailable or returns invalid output, the fallback planner scores every
+permitted registered tool's own name, description, and argument schema
+against the request and selects the best match (or falls back to RAG when
+no tool matches).
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 from typing import Any, Optional
 
@@ -31,182 +36,237 @@ from app.services.institution_llm_service import (
     request_institution_llm,
 )
 from app.services.institution_tools import get_tool_catalog, get_tool_metadata
+from app.services.institution_tools.dispatcher import (
+    is_tool_allowed_for_actor,
+    list_available_tools,
+)
 
 logger = logging.getLogger(__name__)
 
-# Intent patterns (fallback only)
-INTENT_PATTERNS = [
-    {
-        'intent': 'get_case_state',
-        'patterns': [
-            r'(?i)(status|state|condition)\s+(of\s+)?(my\s+)?(fdr|deposit)',
-            r'(?i)what\s+is\s+(the\s+)?(status|state)\s+of\s+(my\s+)?(fdr|deposit)',
-            r'(?i)fdr[-_ ]?[A-Za-z0-9-]+\s+(status|state)',
-            r'(?i)check\s+(the\s+)?(status|state)\s+of',
-        ],
-        'tools': ['get_case_state'],
-        'read_only': True,
-    },
-    {
-        'intent': 'search_institution_fdrs',
-        'patterns': [
-            r'(?i)(show|list|find|search)\s+(me\s+)?(all\s+)?(my\s+|the\s+)?(fdrs|deposits)',
-            r'(?i)(all\s+)?my\s+(institution\s+)?fdrs\b',
-            r'(?i)(list|show)\s+(all\s+)?(institution\s+)?fdrs\b',
-        ],
-        'tools': ['search_institution_fdrs'],
-        'read_only': True,
-    },
-    {
-        'intent': 'list_required_actions',
-        'patterns': [
-            r'(?i)(what|which)\s+(do\s+)?(i\s+)?need\s+to\s+do',
-            r'(?i)required\s+actions',
-            r'(?i)actions?\s+required',
-            r'(?i)what\s+actions?\s+(do\s+)?(i\s+)?need',
-        ],
-        'tools': ['list_required_actions'],
-        'read_only': True,
-    },
-    {
-        'intent': 'get_deadlines',
-        'patterns': [
-            r'(?i)deadline',
-            r'(?i)due\s+date',
-            r'(?i)when\s+.*\s+expire',
-            r'(?i)maturity\s+date',
-            r'(?i)upcoming\s+deadline',
-        ],
-        'tools': ['get_deadlines'],
-        'read_only': True,
-    },
-    {
-        'intent': 'explain_discrepancy',
-        'patterns': [
-            r'(?i)discrepanc',
-            r'(?i)mismatch',
-            r'(?i)why\s+.*\s+(flag|discrep|mismatch)',
-            r'(?i)why\s+was\s+.*\s+flagged',
-        ],
-        'tools': ['explain_discrepancy'],
-        'read_only': True,
-    },
-    {
-        'intent': 'get_renewal_requirements',
-        'patterns': [
-            r'(?i)renewal\s+(requirements?|policy|process|procedure|steps?)',
-            r'(?i)(how\s+(do|can|should|to)|what\s+is\s+the\s+(process|procedure|steps?)\s+to)\s+(i\s+|we\s+)?renew\b',
-            r'(?i)how\s+.*\brenew\b.*\bfdr\b',
-            r'(?i)renew\s+(my\s+|an?\s+)?fdr\b.*\b(how|process|procedure|requirements?|steps?)\b',
-        ],
-        'tools': ['get_renewal_requirements'],
-        'read_only': True,
-    },
-    {
-        'intent': 'get_release_requirements',
-        'patterns': [
-            r'(?i)release\s+(requirements?|policy|process|procedure|steps?)',
-            r'(?i)(how\s+(do|can|should|to)|what\s+is\s+the\s+(process|procedure|steps?)\s+to)\s+(i\s+|we\s+)?release\b',
-            r'(?i)how\s+.*\brelease\b.*\b(fdr|deposit)\b',
-            r'(?i)(release|refund)\s+(my\s+|an?\s+)?fdr\b.*\b(how|process|procedure|requirements?|steps?)\b',
-        ],
-        'tools': ['get_release_requirements'],
-        'read_only': True,
-    },
-    {
-        'intent': 'submit_correction',
-        'patterns': [
-            r'(?i)submit\s+correction',
-            r'(?i)correct\s+fdr',
-            r'(?i)fix\s+fdr',
-        ],
-        'tools': ['submit_correction'],
-        'read_only': False,
-    },
-    {
-        'intent': 'request_renewal',
-        'patterns': [
-            r'(?i)^\s*(please\s+)?(request|submit|create|file|start)\s+(a\s+)?renewal\b',
-            r'(?i)^\s*(please\s+)?renew\s+my\s+fdr\b',
-        ],
-        'tools': ['request_renewal'],
-        'read_only': False,
-    },
-    {
-        'intent': 'create_release_request',
-        'patterns': [
-            r'(?i)^\s*(please\s+)?(create|submit|file|start)\s+(a\s+)?release\b',
-            r'(?i)^\s*(please\s+)?request\s+(a\s+)?release\b',
-            r'(?i)^\s*release\s+request\b',
-        ],
-        'tools': ['create_release_request'],
-        'read_only': False,
-    },
-    {
-        'intent': 'cancel_release_request',
-        'patterns': [
-            r'(?i)(cancel|withdraw)\s+(my\s+)?(pending\s+)?release\s+request',
-        ],
-        'tools': ['cancel_release_request'],
-        'read_only': False,
-    },
-    {
-        'intent': 'resubmit_case',
-        'patterns': [
-            r'(?i)re-?submit\s+(my\s+)?(case|fdr)\b',
-        ],
-        'tools': ['resubmit_case'],
-        'read_only': False,
-    },
-    {
-        'intent': 'get_fdr_timeline',
-        'patterns': [
-            r'(?i)timeline',
-            r'(?i)history\s+of\s+fdr',
-            r'(?i)fdr\s+history',
-        ],
-        'tools': ['get_fdr_timeline'],
-        'read_only': True,
-    },
-    {
-        'intent': 'get_institution_profile',
-        'patterns': [
-            r'(?i)my\s+institution',
-            r'(?i)institution\s+profile',
-            r'(?i)profile',
-        ],
-        'tools': ['get_institution_profile'],
-        'read_only': True,
-    },
-    {
-        'intent': 'get_conversation_history',
-        'patterns': [
-            r'(?i)conversation\s+history',
-            r'(?i)previous\s+messages',
-            r'(?i)chat\s+history',
-        ],
-        'tools': ['get_conversation_history'],
-        'read_only': True,
-    },
-    {
-        'intent': 'get_notifications',
-        'patterns': [
-            r'(?i)notifications?',
-            r'(?i)alerts?',
-        ],
-        'tools': ['get_notifications'],
-        'read_only': True,
-    },
-    {
-        'intent': 'get_user_preferences',
-        'patterns': [
-            r'(?i)my\s+preferences',
-            r'(?i)user\s+preferences',
-        ],
-        'tools': ['get_user_preferences'],
-        'read_only': True,
-    },
-]
+# Generic action verbs used only by the offline catalog fallback planner to
+# decide whether the user is asking for an operation vs. information. These
+# are not mapped to specific tools; tool selection is derived dynamically
+# from each registered tool's name, description, and argument schema.
+_ACTION_VERBS = frozenset({
+    'add', 'cancel', 'close', 'confirm', 'create', 'delete', 'download',
+    'edit', 'execute', 'mark', 'modify', 'open', 'remove', 'replace',
+    'request', 'resend', 'resubmit', 'retry', 'run', 'save', 'send', 'set',
+    'submit', 'translate', 'update', 'upload', 'withdraw',
+})
+
+_INFORMATION_QUESTION_WORDS = frozenset({
+    'how', 'what', 'which', 'when', 'where', 'why', 'who', 'process',
+    'procedure', 'requirement', 'requirements', 'steps', 'policy', 'guide',
+    'explain', 'describe', 'tell',
+})
+
+_STOPWORDS = frozenset({
+    'a', 'an', 'and', 'are', 'as', 'at', 'be', 'been', 'being', 'by', 'can',
+    'could', 'did', 'do', 'does', 'for', 'from', 'had', 'has', 'have', 'he',
+    'her', 'him', 'his', 'i', 'if', 'in', 'into', 'is', 'it', 'its', 'me',
+    'my', 'of', 'on', 'or', 'our', 'please', 'she', 'should', 'so', 'some',
+    'that', 'the', 'their', 'them', 'there', 'these', 'they', 'this', 'those',
+    'to', 'us', 'was', 'we', 'were', 'will', 'with', 'would', 'you', 'your',
+})
+
+_TOKEN_RE = re.compile(r'[a-z0-9]+')
+
+
+def _normalize_token(token: str) -> str:
+    token = token.casefold()
+    # Generic language normalization (not tool-specific): align common verb
+    # and noun variants so catalog metadata matching is tolerant.
+    if token == 'status':
+        token = 'state'
+    elif token in {'show', 'list', 'display', 'view', 'find', 'fetch', 'retrieve'}:
+        token = 'search'
+    if len(token) > 4 and token.endswith('ies'):
+        return token[:-3] + 'y'
+    if len(token) > 4 and token.endswith('ing'):
+        token = token[:-3]
+    elif len(token) > 4 and token.endswith('ed'):
+        token = token[:-2]
+    elif len(token) > 3 and token.endswith('s') and not token.endswith('ss'):
+        token = token[:-1]
+    if len(token) > 5 and token.endswith('al') and token[:-2].endswith(('v', 'n', 'r')):
+        # normalize e.g. renewal -> renew, approval -> approve (best effort)
+        token = token[:-2]
+    return token
+
+
+def _tokens_match(left: str, right: str) -> bool:
+    if left == right:
+        return True
+    if len(left) >= 4 and len(right) >= 4:
+        return left.startswith(right) or right.startswith(left)
+    return False
+
+
+def _tokenize(text: str) -> list[str]:
+    return [
+        _normalize_token(tok) for tok in _TOKEN_RE.findall((text or '').casefold())
+    ]
+
+
+def _meaningful_tokens(text: str) -> list[str]:
+    return [
+        tok for tok in _tokenize(text)
+        if tok and tok not in _STOPWORDS and len(tok) > 1
+    ]
+
+
+def _build_catalog_index(catalog: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, float]]:
+    index_entries = []
+    document_frequency: dict[str, int] = {}
+    for tool in catalog:
+        meta = get_tool_metadata(tool['name'])
+        if meta is None:
+            continue
+        name_tokens = {_normalize_token(part) for part in tool['name'].split('_')}
+        description_tokens = set(_meaningful_tokens(tool.get('description', '')))
+        property_tokens = set()
+        for field_name in (meta.input_schema.get('properties') or {}):
+            property_tokens.update(_meaningful_tokens(field_name.replace('_', ' ')))
+        all_tokens = name_tokens | description_tokens | property_tokens
+        for token in all_tokens:
+            document_frequency[token] = document_frequency.get(token, 0) + 1
+        index_entries.append({
+            'tool': tool,
+            'meta': meta,
+            'name_tokens': name_tokens,
+            'description_tokens': description_tokens,
+            'property_tokens': property_tokens,
+        })
+    total = max(1, len(index_entries))
+    idf = {
+        token: (math.log((total + 1) / (df + 1)) + 1.0)
+        for token, df in document_frequency.items()
+    }
+    return index_entries, idf
+
+
+def _score_catalog_tool(
+    message_tokens: list[str],
+    entry: dict[str, Any],
+    idf: dict[str, float],
+    *,
+    asks_information: bool,
+    asks_action: bool,
+) -> float:
+    score = 0.0
+    matched_tokens: set[str] = set()
+    for token in message_tokens:
+        token_best = 0.0
+        for doc_token in entry['name_tokens']:
+            if _tokens_match(token, doc_token):
+                weight = 2.5 * idf.get(doc_token, 1.0)
+                if weight > token_best:
+                    token_best = weight
+        for doc_token in entry['description_tokens']:
+            if _tokens_match(token, doc_token):
+                weight = 1.0 * idf.get(doc_token, 1.0)
+                if weight > token_best:
+                    token_best = weight
+        for doc_token in entry['property_tokens']:
+            if _tokens_match(token, doc_token):
+                weight = 0.35 * idf.get(doc_token, 1.0)
+                if weight > token_best:
+                    token_best = weight
+        if token_best > 0:
+            matched_tokens.add(token)
+            score += token_best
+
+    if not matched_tokens:
+        return 0.0
+    if len(matched_tokens) == 1 and score < 3.5:
+        return 0.0
+
+    # Prefer informational/read-only tools for how-to questions and avoid
+    # surprising state changes when the user did not ask for an action.
+    if entry['meta'].read_only:
+        if asks_information:
+            score *= 1.15
+    else:
+        if asks_information and not asks_action:
+            score *= 0.6
+        elif not asks_action:
+            score *= 0.8
+    return score
+
+
+def _fallback_catalog_planning(
+    state: InstitutionAssistantState,
+) -> tuple[InstitutionExecutionPlan, bool]:
+    """Dynamic offline planner derived from registered tool catalog metadata.
+
+    When no LLM provider is configured or the planner call fails, choose the
+    registered tools whose own name/description/schema best match the request.
+    No per-question or per-tool keyword mapping is hardcoded here.
+    """
+    user_message = state.get('user_message', '')
+    message_tokens = _meaningful_tokens(user_message)
+    actor_user, _, _, _ = get_institution_runtime(state)
+
+    catalog = get_tool_catalog()
+    if actor_user is not None:
+        catalog = [
+            tool for tool in catalog
+            if (meta := get_tool_metadata(tool['name'])) is not None
+            and is_tool_allowed_for_actor(actor_user, meta)
+            and (not meta.institution_scope or getattr(actor_user, 'institution_id', None))
+        ]
+
+    entries, idf = _build_catalog_index(catalog)
+    raw_tokens = set(_tokenize(user_message))
+    asks_information = bool(raw_tokens & _INFORMATION_QUESTION_WORDS)
+    asks_action = bool(raw_tokens & _ACTION_VERBS)
+
+    scored = [
+        (
+            _score_catalog_tool(
+                message_tokens, entry, idf,
+                asks_information=asks_information, asks_action=asks_action,
+            ),
+            entry,
+        )
+        for entry in entries
+    ]
+    scored = [item for item in scored if item[0] > 0]
+    # Break exact ties toward the most concise tool name (e.g. get_notifications
+    # rather than get_notification_preferences when only "notifications" matched).
+    scored.sort(key=lambda item: (-item[0], len(item[1]['tool']['name']), item[1]['tool']['name']))
+
+    selected_tools: list[str] = []
+    if scored:
+        top_score, top_entry = scored[0]
+        # If another tool ties exactly, prefer the read-only one.
+        tied = [entry for score, entry in scored if abs(score - top_score) < 1e-6]
+        if len(tied) > 1:
+            read_only_tied = [entry for entry in tied if entry['meta'].read_only]
+            if read_only_tied:
+                top_entry = sorted(
+                    read_only_tied,
+                    key=lambda entry: (len(entry['tool']['name']), entry['tool']['name']),
+                )[0]
+        if top_score >= 3.0:
+            selected_tools = [top_entry['tool']['name']]
+
+    plan = InstitutionExecutionPlan(
+        intent=selected_tools[0] if selected_tools else 'general_guidance',
+        requires_tools=bool(selected_tools),
+        selected_tools=selected_tools,
+        execution_strategy='single_tool',
+        arguments={},
+        requires_confirmation=False,
+        requires_rag=not bool(selected_tools),
+        reasoning_summary=(
+            f'Catalog metadata planner selected {selected_tools[0]}'
+            if selected_tools else
+            'Catalog metadata planner found no matching tool; using document retrieval.'
+        ),
+        plan_confidence=0.55 if selected_tools else 0.3,
+    )
+    return _validate_plan_against_registry(plan, state), False
 
 
 def _extract_fdr_ref(text: str) -> str | None:
@@ -244,6 +304,7 @@ def _validate_plan_against_registry(
     required fields.
     """
     state = state or {}
+    actor_user, _, _, _ = get_institution_runtime(state)
     catalog = {t['name']: t for t in get_tool_catalog()}
     valid_tools: list[str] = []
     valid_args: dict[str, dict[str, Any]] = {}
@@ -260,6 +321,18 @@ def _validate_plan_against_registry(
         if not meta.enabled or not getattr(meta, 'available_to_institution_users', True):
             logger.warning('Planner selected disabled/unavailable tool: %s', tool_name)
             continue
+        if actor_user is not None:
+            if not is_tool_allowed_for_actor(actor_user, meta):
+                logger.warning(
+                    'Planner selected tool not permitted for actor role: %s', tool_name,
+                )
+                continue
+            if meta.institution_scope and not getattr(actor_user, 'institution_id', None):
+                logger.warning(
+                    'Planner selected institution-scoped tool without institution: %s',
+                    tool_name,
+                )
+                continue
         valid_tools.append(tool_name)
 
         explicit = plan.arguments.get(tool_name, {})
@@ -503,49 +576,6 @@ def _normalize_llm_plan_data(
     return normalized
 
 
-def _fallback_regex_planning(
-    state: InstitutionAssistantState,
-) -> tuple[InstitutionExecutionPlan, bool]:
-    """Deterministic regex-based intent planning (fallback when LLM unavailable)."""
-    user_message = state.get('user_message', '')
-    matched_intent = None
-    matched_tools: list[str] = []
-    read_only = True
-
-    for pattern_def in INTENT_PATTERNS:
-        for pat in pattern_def['patterns']:
-            if re.search(pat, user_message):
-                matched_intent = pattern_def['intent']
-                matched_tools = list(pattern_def['tools'])
-                read_only = pattern_def['read_only']
-                break
-        if matched_intent:
-            break
-
-    fdr_ref = state.get('fdr_ref') or _extract_fdr_ref(user_message)
-    missing_info: list[str] = []
-
-    if matched_intent in {'get_case_state', 'explain_discrepancy', 'get_fdr_timeline',
-                          'submit_correction', 'request_renewal', 'create_release_request',
-                          'resubmit_case'}:
-        if not fdr_ref:
-            missing_info.append('fdr_ref')
-
-    plan = InstitutionExecutionPlan(
-        intent=matched_intent or 'general_guidance',
-        requires_tools=bool(matched_tools),
-        selected_tools=matched_tools,
-        execution_strategy='single_tool' if len(matched_tools) <= 1 else 'multi_tool',
-        arguments={t: ({'fdr_ref': fdr_ref} if fdr_ref else {}) for t in matched_tools},
-        missing_arguments=missing_info,
-        requires_confirmation=not read_only,
-        requires_rag=not bool(matched_tools) and matched_intent == 'general_guidance',
-        reasoning_summary=f'Regex fallback: detected intent "{matched_intent or "general_guidance"}"',
-        plan_confidence=0.7,
-    )
-    return _validate_plan_against_registry(plan, state), False
-
-
 async def _llm_structured_planning(
     state: InstitutionAssistantState,
 ) -> tuple[InstitutionExecutionPlan, bool]:
@@ -553,8 +583,8 @@ async def _llm_structured_planning(
     settings = get_settings()
     providers = institution_llm_providers(settings)
     if not providers:
-        logger.info('No LLM providers configured; using regex fallback planner.')
-        return _fallback_regex_planning(state)
+        logger.info('No LLM providers configured; using catalog fallback planner.')
+        return _fallback_catalog_planning(state)
 
     user_message = state.get('user_message', '')
     conversation_history = state.get('conversation_history', [])
@@ -562,9 +592,13 @@ async def _llm_structured_planning(
     actor_user, _, _, _ = get_institution_runtime(state)
 
     # Build a compact tool catalog summary (description + required arguments +
-    # property types) so the model chooses real tool/argument names without
-    # exceeding provider request limits.
-    catalog = get_tool_catalog()
+    # property types) from tools actually available to this actor so the model
+    # chooses real permitted tool/argument names without being shown tools it
+    # cannot execute.
+    if actor_user is not None:
+        catalog = await list_available_tools(actor_user)
+    else:
+        catalog = get_tool_catalog()
     catalog_names = {t['name'] for t in catalog}
     tool_summaries = []
     for t in catalog:
@@ -659,40 +693,40 @@ async def _llm_structured_planning(
         content, provider, error = await request_institution_llm(settings, payload)
         if content is None:
             logger.warning('LLM planning returned no content: %s', error)
-            return _fallback_regex_planning(state)
+            return _fallback_catalog_planning(state)
 
         plan_data = _parse_json_object(content)
         if plan_data is None:
-            logger.warning('LLM planning returned unparseable JSON; using regex fallback.')
-            return _fallback_regex_planning(state)
+            logger.warning('LLM planning returned unparseable JSON; using catalog fallback.')
+            return _fallback_catalog_planning(state)
 
         llm_requested_tools = bool(plan_data.get('requires_tools'))
         normalized = _normalize_llm_plan_data(plan_data, state, catalog_names)
         normalized['requires_tools'] = bool(normalized.get('requires_tools')) or llm_requested_tools
 
         if normalized['requires_tools'] and not normalized.get('selected_tools'):
-            logger.warning('LLM requested tools but named none; using regex fallback planner.')
-            return _fallback_regex_planning(state)
+            logger.warning('LLM requested tools but named none; using catalog fallback planner.')
+            return _fallback_catalog_planning(state)
 
         plan = InstitutionExecutionPlan(**normalized)
         plan = _validate_plan_against_registry(plan, state)
 
-        # Safety net: if the model omitted a tool for a request our deterministic
-        # fallback recognises, prefer the concrete registered tool.
-        if not plan.selected_tools:
-            fallback_plan, _ = _fallback_regex_planning(state)
+        # If the model omitted a tool entirely, check whether the dynamic
+        # catalog fallback finds a concrete registered match.
+        if not plan.selected_tools and not plan.requires_rag:
+            fallback_plan, _ = _fallback_catalog_planning(state)
             if fallback_plan.selected_tools:
-                logger.info('LLM returned no tool; regex safety net selected %s.', fallback_plan.selected_tools)
+                logger.info('LLM returned no tool; catalog fallback selected %s.', fallback_plan.selected_tools)
                 return fallback_plan, False
 
         return plan, True
 
     except ValidationError as exc:
-        logger.warning('LLM planning validation error: %s; using regex fallback.', exc)
-        return _fallback_regex_planning(state)
+        logger.warning('LLM planning validation error: %s; using catalog fallback.', exc)
+        return _fallback_catalog_planning(state)
     except Exception as exc:
-        logger.warning('LLM planning failed: %s; using regex fallback.', type(exc).__name__)
-        return _fallback_regex_planning(state)
+        logger.warning('LLM planning failed: %s; using catalog fallback.', type(exc).__name__)
+        return _fallback_catalog_planning(state)
 
 
 async def intent_planning_agent(state: InstitutionAssistantState) -> InstitutionAssistantState:
@@ -715,7 +749,7 @@ async def intent_planning_agent(state: InstitutionAssistantState) -> Institution
         'result': plan.intent,
         'tools': plan.selected_tools,
         'read_only': not plan.requires_confirmation,
-        'planner': 'llm' if used_llm else 'regex_fallback',
+        'planner': 'llm' if used_llm else 'catalog_fallback',
         'confidence': plan.plan_confidence,
     })
 
@@ -742,7 +776,7 @@ async def intent_planning_agent(state: InstitutionAssistantState) -> Institution
             'name': plan.intent,
             'tools': plan.selected_tools,
             'read_only': not plan.requires_confirmation,
-            'planner': 'llm' if used_llm else 'regex_fallback',
+            'planner': 'llm' if used_llm else 'catalog_fallback',
         },
         'resolved_references': {'fdr_ref': fdr_ref} if fdr_ref else {},
         'missing_information': missing,

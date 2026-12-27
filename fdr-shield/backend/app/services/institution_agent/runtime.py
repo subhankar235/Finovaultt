@@ -22,6 +22,7 @@ _user_agent_var: ContextVar[str] = ContextVar('institution_user_agent', default=
 _idempotency_key_var: ContextVar[str | None] = ContextVar('institution_idempotency_key', default=None)
 _confirmation_token_var: ContextVar[str | None] = ContextVar('institution_confirmation_token', default=None)
 _approved_var: ContextVar[bool | None] = ContextVar('institution_confirmation_approved', default=None)
+_trace_id_var: ContextVar[str] = ContextVar('institution_trace_id', default='')
 
 
 def bind_institution_runtime(state: dict[str, Any]) -> dict[str, Token]:
@@ -34,6 +35,9 @@ def bind_institution_runtime(state: dict[str, Any]) -> dict[str, Token]:
         'idempotency_key': _idempotency_key_var.set(state.get('_idempotency_key')),
         'confirmation_token': _confirmation_token_var.set(state.get('_confirmation_token')),
         'approved': _approved_var.set(state.get('_approved')),
+        'trace_id': _trace_id_var.set(
+            str(state.get('_trace_id') or state.get('trace_id') or '')
+        ),
     }
 
 
@@ -49,6 +53,7 @@ def reset_institution_runtime(tokens: dict[str, Token]) -> None:
         (_idempotency_key_var, tokens.get('idempotency_key')),
         (_confirmation_token_var, tokens.get('confirmation_token')),
         (_approved_var, tokens.get('approved')),
+        (_trace_id_var, tokens.get('trace_id')),
     ):
         if token is not None:
             var.reset(token)
@@ -86,3 +91,11 @@ def get_confirmation_token(state: dict[str, Any] | None = None) -> str | None:
     if isinstance(state, dict) and state.get('_confirmation_token'):
         return str(state['_confirmation_token'])
     return _confirmation_token_var.get()
+
+
+def get_trace_id(state: dict[str, Any] | None = None) -> str:
+    if isinstance(state, dict):
+        value = state.get('_trace_id') or state.get('trace_id')
+        if value:
+            return str(value)
+    return _trace_id_var.get() or ''

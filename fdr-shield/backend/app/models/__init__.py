@@ -17,6 +17,10 @@ from .ml import MLModelVersion, MLDemoSample, MLPrediction, MLOperationsSnapshot
 from .agent_memory import AgentPreference, AgentFeedback
 from .notification_preference import NotificationEmailPreference
 from .renewal import RenewalRequest, FDRAlertOccurrence, NotificationReadState
+from .conversation import (
+    InstitutionConversationMessage, InstitutionConversationSummary,
+)
+from .agent_run import InstitutionAgentRun, InstitutionAgentStep
 # UserIdentity is created by migration 0035_google_user_identities;
 # it is intentionally not imported here to avoid conflicts with
 # Base.metadata.create_all() used in tests.

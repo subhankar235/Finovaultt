@@ -11,6 +11,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.institution_tools.dispatcher import register_tool_handler, DispatchResult
+from app.services.institution_tools.lookup import scoped_fdr_lookup
 from app.services.institution_tools.registry import get_tool_metadata
 
 
@@ -24,22 +25,37 @@ async def handle_get_conversation_history(
     user_agent: str,
 ) -> DispatchResult:
     conversation_id = arguments.get('conversation_id', '')
-    limit = min(arguments.get('limit', 50), 200)
+    try:
+        limit = max(1, min(int(arguments.get('limit', 50) or 50), 200))
+    except (TypeError, ValueError):
+        limit = 50
 
-    # Conversation history is stored per-user in the conversation store
-    from app.services.institution_conversation import get_conversation_messages
+    from app.services.institution_conversation import (
+        get_conversation_messages,
+        get_conversation_summary,
+    )
     messages = await get_conversation_messages(
         user_id=actor_user.id,
         conversation_id=conversation_id or None,
         limit=limit,
+        session=session,
     )
+    summary = None
+    if conversation_id:
+        summary = await get_conversation_summary(
+            user_id=actor_user.id,
+            conversation_id=conversation_id,
+            session=session,
+        )
 
     return DispatchResult(
         success=True,
         tool_name='get_conversation_history',
         status='completed',
         data={
+            'conversation_id': conversation_id,
             'messages': messages,
+            'summary': summary,
         },
     )
 
@@ -65,17 +81,25 @@ async def handle_save_conversation_summary(
         )
 
     from app.services.institution_conversation import save_conversation_summary
-    await save_conversation_summary(
+    saved = await save_conversation_summary(
         user_id=actor_user.id,
         conversation_id=conversation_id,
         summary=summary,
+        session=session,
+        institution_id=actor_user.institution_id,
+        ip=ip,
     )
+    await session.commit()
 
     return DispatchResult(
         success=True,
         tool_name='save_conversation_summary',
         status='completed',
-        data={'success': True},
+        data={
+            'success': True,
+            'conversation_id': conversation_id,
+            'updated_at': saved.get('updated_at'),
+        },
     )
 
 
@@ -97,30 +121,19 @@ async def handle_resolve_fdr_reference(
             error='reference is required.',
         )
 
-    from app.models.fdr import FDR
-    from sqlalchemy import select
-
-    norm = reference.replace('-', '').replace('_', '').strip().casefold()
-    candidates = list((await session.scalars(
-        select(FDR).where(
-            FDR.institution_id == actor_user.institution_id,
-            FDR.fdr_number.ilike(f"%{reference.strip()}%")
-        ).limit(10)
-    )).all())
-
-    for f in candidates:
-        if f.fdr_number.replace('-', '').replace('_', '').casefold() == norm:
-            return DispatchResult(
-                success=True,
-                tool_name='resolve_fdr_reference',
-                status='completed',
-                data={
-                    'resolved': True,
-                    'fdr_ref': f.fdr_number,
-                    'fdr_id': f.id,
-                },
-                source_references=[{'type': 'fdr', 'reference': f.fdr_number}],
-            )
+    fdr = await scoped_fdr_lookup(session, actor_user.institution_id, reference)
+    if fdr is not None:
+        return DispatchResult(
+            success=True,
+            tool_name='resolve_fdr_reference',
+            status='completed',
+            data={
+                'resolved': True,
+                'fdr_ref': fdr.fdr_number,
+                'fdr_id': fdr.id,
+            },
+            source_references=[{'type': 'fdr', 'reference': fdr.fdr_number}],
+        )
 
     return DispatchResult(
         success=False,
@@ -232,7 +245,7 @@ async def handle_translate_response(
     user_agent: str,
 ) -> DispatchResult:
     text = arguments.get('text', '')
-    target_language = arguments.get('target_language', 'en')
+    target_language = (arguments.get('target_language', '') or '').strip()
 
     if not text:
         return DispatchResult(
@@ -241,17 +254,56 @@ async def handle_translate_response(
             status='invalid_arguments',
             error='text is required.',
         )
+    if not target_language:
+        return DispatchResult(
+            success=False,
+            tool_name='translate_response',
+            status='invalid_arguments',
+            error='target_language is required.',
+        )
 
-    # Deterministic translation placeholder - in production this would
-    # call a translation service. For now, return the text with a marker.
+    from app.core.config import get_settings
+    from app.services.institution_llm_service import request_institution_llm
+
+    settings = get_settings()
+    payload = {
+        'temperature': 0.0,
+        'max_tokens': 2000,
+        'messages': [
+            {
+                'role': 'system',
+                'content': (
+                    'You are a translation engine. Translate the user text into '
+                    f'the requested target language ({target_language}). Preserve '
+                    'numbers, FDR references, and formatting. Return only the '
+                    'translated text with no commentary.'
+                ),
+            },
+            {'role': 'user', 'content': text},
+        ],
+    }
+    content, provider, error = await request_institution_llm(settings, payload)
+    if not content:
+        return DispatchResult(
+            success=False,
+            tool_name='translate_response',
+            status='unavailable',
+            error='Translation provider is not configured or unavailable.',
+            data={
+                'target_language': target_language,
+                'translation_available': False,
+            },
+        )
+
     return DispatchResult(
         success=True,
         tool_name='translate_response',
         status='completed',
         data={
-            'translated_text': text,
+            'translated_text': content,
             'target_language': target_language,
-            'note': 'Translation service not configured; returning original text.',
+            'source_language': 'auto',
+            'provider': provider,
         },
     )
 

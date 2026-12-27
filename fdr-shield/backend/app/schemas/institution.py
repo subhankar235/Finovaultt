@@ -62,3 +62,32 @@ class AssistantMessageResponse(BaseModel):
     trace_id: str | None = None
     conversation_id: str | None = None
     requires_confirmation: bool = False
+    run_id: str | None = None
+    run_status: str | None = None
+    plan_summary: list = []
+
+
+class AgentRunResponse(BaseModel):
+    run_id: str
+    conversation_id: str | None = None
+    trace_id: str | None = None
+    status: str
+    autonomy_mode: str | None = None
+    user_message: str | None = None
+    fdr_ref: str | None = None
+    plan: list = []
+    plan_summary: list = []
+    shadow_plan: list = []
+    step_count: int = 0
+    tool_call_count: int = 0
+    replan_count: int = 0
+    rag_call_count: int = 0
+    llm_call_count: int = 0
+    pending_confirmation: dict | None = None
+    execution_status_detail: str | None = None
+    error: str | None = None
+    final_answer: str | None = None
+    verification: dict | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
+    completed_at: str | None = None

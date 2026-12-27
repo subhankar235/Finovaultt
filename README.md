@@ -377,6 +377,85 @@ flowchart LR
 
 See the state diagram under [How the Workflow Works](#how-the-workflow-works).
 
+### Diagram 4: Institutional AI Assistant — Bounded Autonomy Architecture
+
+The institutional assistant (`/api/v1/institution/assistant/messages`) is a
+separate, role-scoped pipeline from the AICTE Command Center. It uses only
+`INSTITUTION_*` LLM credentials, validates every LLM-proposed step against the
+central tool dispatcher's registry/RBAC/tenant rules, persists resumable runs,
+and enforces hard server-side budgets. Full configuration, API and security
+details are in [`fdr-shield/README.md`](fdr-shield/README.md#institutional-ai-assistant-bounded-autonomy).
+
+```mermaid
+flowchart LR
+  UI["Institutional / Official UI"] --> API["FastAPI<br/>auth + RBAC + rate limit"]
+  API --> SVC["Assistant service<br/>run lifecycle + resume"]
+  SVC --> GRAPH["LangGraph StateGraph"]
+  GRAPH --> LEGACY["Legacy single-tool pipeline<br/>(default when autonomy off)"]
+  GRAPH --> AUTO["Bounded autonomy<br/>planner / verifier / replanner"]
+  AUTO --> PLAN["Planner<br/>max 6 steps"]
+  PLAN --> DISC["Tool discovery<br/>role-filtered catalog"]
+  DISC --> RAG["Tenant-scoped RAG<br/>max 2 calls, rerank"]
+  DISC --> EXEC["Tool execution<br/>dependencies, retries, loop guard"]
+  RAG --> EXEC
+  EXEC --> VER["Verifier / critic<br/>evidence + citation checks"]
+  VER -->|replan, max 3| REPLAN["Bounded replanner"]
+  REPLAN --> DISC
+  LEGACY --> DISC
+  EXEC --> DISP["Central dispatcher<br/>RBAC / tenant / schema / confirmation / idempotency"]
+  DISP --> TOOLS["Registered tools"]
+  PLAN --> ILLM["INSTITUTION_* LLM<br/>(sanitized prompts only)"]
+  VER --> ILLM
+  REPLAN --> ILLM
+  SVC --> PG[("PostgreSQL<br/>institution_agent_runs<br/>institution_agent_steps<br/>conversations + pending actions")]
+  DISP --> AUDIT[("Append-only audit_logs")]
+  SVC --> AUDIT
+  RAG --> VEC[("pgvector policy/document chunks")]
+```
+
+### Diagram 5: Institutional AI Assistant — Bounded Execution and Confirmation Flow
+
+```mermaid
+flowchart TB
+  START([User message or confirmation resume]) --> SAFE[safety_validation]
+  SAFE -->|resume_from_confirmation| EXEC[tool_execution<br/>exact saved run; planner skipped]
+  SAFE -->|injection detected| END1([END])
+  SAFE -->|normal| CTX[context_loader]
+  CTX --> SUP[supervisor]
+  SUP -->|simple query| MEM[memory_conversation]
+  SUP -->|autonomy off: legacy| INT[intent_planning]
+  SUP -->|autonomy on| AP[autonomous_planner]
+  INT -.->|shadow mode| SH[shadow_planner<br/>store plan only]
+  SH -.-> DISC[tool_discovery]
+  INT --> DISC
+  AP --> DISC
+  DISC --> RET[retrieval_context<br/>bounded rag_retrieve]
+  RET -->|autonomous tool steps pending| EXEC
+  RET -->|autonomous RAG only| VER[verifier]
+  RET -->|legacy tools| EXEC
+  RET -->|legacy no tools| MEM
+  EXEC -->|autonomous| VER
+  EXEC -->|legacy| MEM
+  VER -->|replan within budget| REP[replanner]
+  REP --> DISC
+  VER -->|finish / fail / ask_user| MEM
+  MEM --> END2([END])
+```
+
+State-changing tools pause the saved run at `awaiting_confirmation`; approval
+resumes the exact persisted plan without re-running the planner, consumes the
+token once, verifies the result, and audits every lifecycle event. Runs are
+owned by the requesting user and visible to officials/admins in the same
+institution only; other users or tenants receive 404. `POST
+/api/v1/institution/assistant/runs/{run_id}/cancel` cancels non-terminal runs
+and rejects any linked pending confirmation.
+
+Autonomy is opt-in (`INSTITUTION_AGENT_AUTONOMY_ENABLED=false` by default).
+Hard limits default to `max_steps=6`, `max_tool_calls=8`, `max_replans=3`,
+`max_rag_calls=2`, `max_llm_calls=6`, `per_tool_retries=1`, and
+`run_timeout_seconds=90`, and repeated identical tool calls against an
+unchanged observation are detected as loops.
+
 ---
 
 ## Technology Stack

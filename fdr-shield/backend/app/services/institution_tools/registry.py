@@ -1018,7 +1018,7 @@ TOOL_REGISTRY: dict[str, ToolMetadata] = {
                 'message': {'type': 'string', 'description': 'Notification message'},
                 'fdr_ref': {'type': 'string', 'description': 'Related FDR reference'},
             },
-            'required': ['title', 'message'],
+            'required': ['title', 'message', 'fdr_ref'],
         },
         output_schema={
             'type': 'object',
@@ -1683,8 +1683,9 @@ TOOL_REGISTRY: dict[str, ToolMetadata] = {
             'properties': {
                 'rating': {'type': 'string', 'description': 'helpful or not_helpful'},
                 'comment': {'type': 'string', 'description': 'Optional comment'},
+                'command_id': {'type': 'integer', 'description': 'Owned command execution ID'},
             },
-            'required': ['rating'],
+            'required': ['rating', 'command_id'],
         },
         output_schema={
             'type': 'object',

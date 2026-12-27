@@ -9,7 +9,11 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.services.institution_tools.dispatcher import register_tool_handler, DispatchResult
+from app.services.institution_tools.dispatcher import (
+    _check_permission, _validate_arguments, is_tool_allowed_for_actor,
+    register_tool_handler, DispatchResult,
+)
+from app.services.institution_tools.lookup import scoped_fdr_lookup
 from app.services.institution_tools.registry import get_tool_metadata
 
 
@@ -28,7 +32,7 @@ async def handle_validate_tool_arguments(
     metadata = get_tool_metadata(tool_name)
     if metadata is None:
         return DispatchResult(
-            success=False,
+            success=True,
             tool_name='validate_tool_arguments',
             status='completed',
             data={
@@ -38,22 +42,13 @@ async def handle_validate_tool_arguments(
         )
 
     errors = []
-    required = metadata.input_schema.get('required', [])
-    for field_name in required:
-        if field_name not in tool_args:
-            errors.append(f'Missing required argument: {field_name}')
-
-    properties = metadata.input_schema.get('properties', {})
-    for field_name, field_schema in properties.items():
-        if field_name in tool_args:
-            value = tool_args[field_name]
-            expected_type = field_schema.get('type')
-            if expected_type == 'string' and not isinstance(value, str):
-                errors.append(f'Argument "{field_name}" must be a string.')
-            elif expected_type == 'integer' and not isinstance(value, int):
-                errors.append(f'Argument "{field_name}" must be an integer.')
-            elif expected_type == 'number' and not isinstance(value, (int, float)):
-                errors.append(f'Argument "{field_name}" must be a number.')
+    if not isinstance(tool_args, dict):
+        errors.append('arguments must be an object.')
+    else:
+        try:
+            _validate_arguments(metadata.input_schema, tool_args)
+        except ValueError as exc:
+            errors.append(str(exc))
 
     return DispatchResult(
         success=True,
@@ -97,9 +92,6 @@ async def handle_authorize_fdr_access(
     ip: str,
     user_agent: str,
 ) -> DispatchResult:
-    from app.models.fdr import FDR
-    from sqlalchemy import select
-
     fdr_ref = arguments.get('fdr_ref', '')
     if not fdr_ref:
         return DispatchResult(
@@ -109,18 +101,8 @@ async def handle_authorize_fdr_access(
             error='fdr_ref is required.',
         )
 
-    norm = fdr_ref.replace('-', '').replace('_', '').strip().casefold()
-    candidates = list((await session.scalars(
-        select(FDR).where(
-            FDR.institution_id == actor_user.institution_id,
-            FDR.fdr_number.ilike(f"%{fdr_ref.strip()}%")
-        ).limit(10)
-    )).all())
-
-    authorized = any(
-        f.fdr_number.replace('-', '').replace('_', '').casefold() == norm
-        for f in candidates
-    )
+    fdr = await scoped_fdr_lookup(session, actor_user.institution_id, fdr_ref)
+    authorized = fdr is not None
 
     return DispatchResult(
         success=True,
@@ -142,15 +124,7 @@ async def handle_check_role_permission(
     user_agent: str,
 ) -> DispatchResult:
     permission = arguments.get('permission', '')
-    role = getattr(actor_user, 'role', None)
-
-    role_permissions = {
-        'institution': {'institution:read', 'institution:write'},
-        'aicte_official': {'institution:read', 'institution:write', 'institution:execute'},
-        'admin': {'institution:read', 'institution:write', 'institution:execute'},
-    }
-
-    allowed = permission in role_permissions.get(role, set())
+    allowed = bool(permission) and _check_permission(actor_user, permission)
 
     return DispatchResult(
         success=True,
@@ -158,6 +132,8 @@ async def handle_check_role_permission(
         status='completed',
         data={
             'allowed': allowed,
+            'role': getattr(actor_user, 'role', None),
+            'permission': permission,
         },
     )
 
@@ -204,11 +180,9 @@ async def handle_redact_sensitive_data(
             error='text is required.',
         )
 
-    import re
-    # Redact email addresses
-    redacted = re.sub(r'[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}', '[REDACTED_EMAIL]', text)
-    # Redact phone numbers
-    redacted = re.sub(r'\b\d{3}[-.]?\d{3}[-.]?\d{4}\b', '[REDACTED_PHONE]', redacted)
+    from app.services.institution_agent.safety_validation import _redact_sensitive_data
+
+    redacted = _redact_sensitive_data(text)
 
     return DispatchResult(
         success=True,
@@ -238,31 +212,45 @@ async def handle_detect_prompt_injection(
             error='text is required.',
         )
 
-    import re
-    injection_patterns = [
-        r'(?i)ignore\s+previous\s+instructions',
-        r'(?i)disregard\s+all\s+prior',
-        r'(?i)system\s*:\s*you\s+are\s+now',
-        r'(?i)jailbreak',
-        r'(?i)prompt\s+injection',
-        r'(?i)override\s+safety',
-    ]
+    from app.services.institution_agent.safety_validation import _detect_prompt_injection
 
-    detected = any(re.search(p, text) for p in injection_patterns)
-    risk_level = 'high' if detected else 'low'
-
+    result = _detect_prompt_injection(text)
+    detected = bool(result.get('injection_detected'))
     return DispatchResult(
         success=True,
         tool_name='detect_prompt_injection',
         status='completed',
         data={
             'injection_detected': detected,
-            'risk_level': risk_level,
+            'risk_level': result.get('risk_level', 'high' if detected else 'low'),
         },
     )
 
 
 # --- validate_grounded_answer ---
+
+def _flatten_text_values(value: Any, out: list[str], depth: int = 0) -> None:
+    if value is None or depth > 6:
+        return
+    if isinstance(value, str):
+        if value.strip():
+            out.append(value)
+        return
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        out.append(str(value))
+        return
+    if isinstance(value, dict):
+        for nested in value.values():
+            _flatten_text_values(nested, out, depth + 1)
+        return
+    if isinstance(value, (list, tuple, set)):
+        for nested in value:
+            _flatten_text_values(nested, out, depth + 1)
+
+
+def _normalize_numeric_token(token: str) -> str:
+    return token.replace(',', '').strip().casefold()
+
 
 async def handle_validate_grounded_answer(
     session: AsyncSession,
@@ -271,10 +259,14 @@ async def handle_validate_grounded_answer(
     ip: str,
     user_agent: str,
 ) -> DispatchResult:
+    import re
+
     answer = arguments.get('answer', '')
     evidence = arguments.get('evidence', [])
+    if isinstance(evidence, (dict, str)):
+        evidence = [evidence]
 
-    if not answer:
+    if not answer or not isinstance(answer, str):
         return DispatchResult(
             success=False,
             tool_name='validate_grounded_answer',
@@ -282,10 +274,65 @@ async def handle_validate_grounded_answer(
             error='answer is required.',
         )
 
-    # Simple heuristic: check if answer contains unsupported claims
-    unsupported = []
-    if 'genuine' in answer.lower() or 'authentic' in answer.lower():
-        unsupported.append('Claim of authenticity not supported by evidence')
+    evidence_texts: list[str] = []
+    _flatten_text_values(evidence, evidence_texts)
+    evidence_texts = [text for text in evidence_texts if text.strip()]
+
+    unsupported: list[str] = []
+    if not evidence_texts:
+        unsupported.append('No evidence was supplied to verify the answer.')
+    else:
+        corpus = ' '.join(evidence_texts).casefold()
+        corpus_compact = re.sub(r'[\s\-_]+', '', corpus)
+        corpus_numbers = set(
+            _normalize_numeric_token(match)
+            for match in re.findall(r'\d[\d,]*(?:\.\d+)?%?', corpus)
+        )
+
+        # Response citation markers are checked separately; strip before
+        # extracting factual tokens.
+        answer_without_citations = re.sub(r'\[\d+\]', ' ', answer)
+
+        for ref in re.findall(
+            r'\bFDR[-_ ]?[A-Za-z0-9-]*\d[A-Za-z0-9-]*\b',
+            answer_without_citations,
+            flags=re.I,
+        ):
+            ref_norm = re.sub(r'[\s\-_]+', '', ref.casefold())
+            if ref_norm not in corpus_compact:
+                unsupported.append(f'Reference "{ref}" is not present in the evidence.')
+
+        for token in re.findall(
+            r'(?<![A-Za-z0-9])\d[\d,]*(?:\.\d+)?%?(?![A-Za-z])',
+            answer_without_citations,
+        ):
+            normalized = _normalize_numeric_token(token)
+            if normalized not in corpus_numbers:
+                # Handle decimal forms such as "500000" vs "500000.00".
+                stripped = normalized.rstrip('%')
+                try:
+                    candidate = float(stripped)
+                except ValueError:
+                    candidate = None
+                matched = candidate is not None and any(
+                    abs(float(num.rstrip('%')) - candidate) < 1e-6
+                    for num in corpus_numbers
+                    if re.fullmatch(r'\d+(?:\.\d+)?%?', num)
+                )
+                if not matched:
+                    unsupported.append(f'Value "{token}" is not present in the evidence.')
+
+    absolute_claims = re.findall(
+        r'(?i)\b(?:100\s*%\s*(?:genuine|authentic)|'
+        r'(?:fully|completely)\s+(?:genuine|authentic)|'
+        r'guaranteed\s+(?:genuine|authentic|safe))\b',
+        answer,
+    )
+    for claim in absolute_claims:
+        unsupported.append(f'Unsupported absolute claim: "{claim}".')
+
+    # Preserve order, drop duplicates.
+    unsupported = list(dict.fromkeys(unsupported))
 
     return DispatchResult(
         success=True,
@@ -294,6 +341,7 @@ async def handle_validate_grounded_answer(
         data={
             'grounded': len(unsupported) == 0,
             'unsupported_claims': unsupported,
+            'evidence_count': len(evidence_texts),
         },
     )
 
@@ -316,11 +364,34 @@ async def handle_check_response_policy(
             error='response is required.',
         )
 
-    violations = []
-    if '100%' in response and ('genuine' in response.lower() or 'authentic' in response.lower()):
-        violations.append('Absolute authenticity claim prohibited')
-    if 'guaranteed' in response.lower() and 'bank' in response.lower():
-        violations.append('Bank guarantee claim prohibited')
+    import re
+
+    rules = [
+        (
+            'Absolute authenticity claim prohibited',
+            r'(?i)\b(?:100\s*%\s*(?:genuine|authentic)|'
+            r'(?:fully|completely)\s+(?:genuine|authentic))\b',
+        ),
+        (
+            'Unqualified guarantee claim prohibited',
+            r'(?i)\b(?:guaranteed|guarantee)\b[^.\n]{0,40}'
+            r'\b(?:bank|verification|authentic|genuine|verified)\b',
+        ),
+        (
+            'Claim of real bank certification prohibited unless verified via trust badge',
+            r'(?i)\b(?:certified|approved|verified)\s+by\s+(?:the\s+)?'
+            r'(?:bank|scheduled\s+commercial\s+bank)\b',
+        ),
+    ]
+
+    violations: list[str] = []
+    for label, pattern in rules:
+        for match in re.finditer(pattern, response):
+            prefix = response[max(0, match.start() - 12):match.start()].lower()
+            if re.search(r'\b(?:not|no|never|cannot|can\'t|without)\s*$', prefix):
+                continue
+            if label not in violations:
+                violations.append(label)
 
     return DispatchResult(
         success=True,
@@ -354,18 +425,49 @@ async def handle_check_citation_completeness(
         )
 
     import re
-    citations_in_response = set(re.findall(r'\[\d+\]', response))
-    source_ids = {s.get('citation_id', '') for s in sources if s.get('citation_id')}
 
-    missing = citations_in_response - source_ids
+    def _norm_citation(value: Any) -> str:
+        if isinstance(value, bool) or value is None:
+            return ''
+        match = re.search(r'\d+', str(value))
+        return f'[{match.group(0)}]' if match else ''
+
+    response_citations = {
+        f'[{number}]' for number in re.findall(r'\[(\d+)\]', response)
+    }
+    source_ids: set[str] = set()
+    if isinstance(sources, list):
+        for index, source in enumerate(sources):
+            if isinstance(source, dict):
+                raw = source.get('citation_id')
+                if raw is None:
+                    raw = source.get('id')
+                normalized = _norm_citation(raw)
+                if not normalized and source.get('source_reference') in response_citations:
+                    normalized = _norm_citation(source.get('source_reference'))
+                if normalized:
+                    source_ids.add(normalized)
+                elif not raw:
+                    # Positional citation for sources returned without IDs.
+                    source_ids.add(f'[{index + 1}]')
+            else:
+                normalized = _norm_citation(source)
+                if normalized:
+                    source_ids.add(normalized)
+
+    missing = response_citations - source_ids
+    uncited = source_ids - response_citations
 
     return DispatchResult(
         success=True,
         tool_name='check_citation_completeness',
         status='completed',
         data={
-            'complete': len(missing) == 0,
+            'complete': len(missing) == 0 and len(uncited) == 0,
             'missing_citations': sorted(missing),
+            'uncited_sources': sorted(uncited),
+            'response_citation_count': len(response_citations),
+            'source_count': len(source_ids),
         },
     )
 
@@ -381,13 +483,24 @@ async def handle_check_tool_allowlist(
 ) -> DispatchResult:
     tool_name = arguments.get('tool_name', '')
     metadata = get_tool_metadata(tool_name)
+    allowed = bool(
+        metadata is not None
+        and metadata.enabled
+        and metadata.available_to_institution_users
+        and is_tool_allowed_for_actor(actor_user, metadata)
+        and (not metadata.institution_scope or getattr(actor_user, 'institution_id', None))
+    )
 
     return DispatchResult(
         success=True,
         tool_name='check_tool_allowlist',
         status='completed',
         data={
-            'allowed': metadata is not None and metadata.enabled,
+            'allowed': allowed,
+            'reason': (
+                'allowed' if allowed else
+                'Tool is not registered, disabled, unavailable, or not permitted for this user.'
+            ),
         },
     )
 

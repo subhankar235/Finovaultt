@@ -40,6 +40,10 @@ async def memory_conversation_agent(state: InstitutionAssistantState) -> Institu
 
     conversation_history: list[dict[str, Any]] = []
 
+    from app.services.institution_agent.runtime import get_institution_runtime
+
+    _, runtime_session, _, _ = get_institution_runtime(state)
+
     try:
         # Load conversation history
         if conversation_id:
@@ -47,6 +51,7 @@ async def memory_conversation_agent(state: InstitutionAssistantState) -> Institu
                 user_id=int(user_id) if user_id else -1,
                 conversation_id=conversation_id,
                 limit=20,
+                session=runtime_session,
             )
             conversation_history = history
 

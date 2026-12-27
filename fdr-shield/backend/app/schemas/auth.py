@@ -119,8 +119,12 @@ class GoogleAuthRequest(BaseModel):
     portal: Literal['institution', 'official', 'admin']
 
 
+class GoogleLinkRequest(BaseModel):
+    id_token: str = Field(min_length=10, max_length=8192)
+
+
 class GoogleAuthResponse(BaseModel):
     mfa_required: bool = False
-    user: dict
+    user: dict | None = None
     csrf_token: str | None = None
     provider: str | None = None

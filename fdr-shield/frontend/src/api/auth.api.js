@@ -3,6 +3,8 @@ import { client } from './client';
 export const login = (email, password, portal) => client.post('/auth/login', { email, password, portal }).then((r) => r.data);
 export const googleLogin = (idToken, portal) => client.post('/auth/google', { id_token: idToken, portal }).then((r) => r.data);
 export const linkGoogle = (idToken) => client.post('/auth/google/link', { id_token: idToken }).then((r) => r.data);
+export const getIdentities = () => client.get('/auth/identities').then((r) => r.data);
+export const unlinkGoogle = () => client.delete('/auth/google/link').then((r) => r.data);
 export const verifyMfa = (code) => client.post('/auth/mfa/verify', { code }).then((r) => r.data);
 export const setupMfa = () => client.post('/auth/mfa/setup').then((r) => r.data);
 export const getMe = () => client.get('/auth/me').then((r) => r.data);

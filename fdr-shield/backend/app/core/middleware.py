@@ -29,7 +29,7 @@ class CSRFMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
         if request.method in {'POST', 'PUT', 'PATCH', 'DELETE'}:
             path = request.url.path
-            login_request = path.endswith(('/auth/login', '/auth/login/institution', '/auth/login/official', '/auth/login/admin'))
+            login_request = path.endswith(('/auth/login', '/auth/login/institution', '/auth/login/official', '/auth/login/admin', '/auth/google'))
             public_auth = path.endswith(('/auth/register/institution', '/auth/register/official', '/auth/register/super-admin', '/auth/forgot-password', '/auth/reset-password',
                 '/auth/verify-email', '/auth/accept-invite', '/notifications/email-preference/verify'))
             cookie_session = any(request.cookies.get(name) for name in ('access_token', 'refresh_token', 'mfa_token'))

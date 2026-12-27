@@ -1,4 +1,4 @@
-"""Category B — Institutional Action Tools (state-changing).
+"""Category B - Institutional Action Tools (state-changing).
 
 These tools may change application state. Every action validates:
 - Authentication, institution ownership, user permissions
@@ -10,32 +10,27 @@ from __future__ import annotations
 
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.enums import Role
-from app.core.exceptions import NotFound, PermissionDenied
+from app.core.exceptions import InvalidStateTransition, NotFound, PermissionDenied
 from app.models.fdr import FDR
-from app.models.workflow import CorrectionRequest
+from app.models.workflow import CommandExecution, CorrectionRequest
 from app.services.institution_tools.dispatcher import register_tool_handler, DispatchResult
-from app.services.institution_tools.registry import get_tool_metadata
-from sqlalchemy import select
+from app.services.institution_tools.lookup import scoped_fdr_lookup as _scoped_fdr_lookup
 
 
-async def _scoped_fdr_lookup(
-    session: AsyncSession, institution_id: int, fdr_ref: str
-) -> FDR | None:
-    """Look up FDR strictly scoped to caller's institution."""
-    norm = fdr_ref.replace('-', '').replace('_', '').strip().casefold()
-    candidates = list((await session.scalars(
-        select(FDR).where(
-            FDR.institution_id == institution_id,
-            FDR.fdr_number.ilike(f"%{fdr_ref.strip()}%")
-        ).limit(10)
-    )).all())
-    for f in candidates:
-        if f.fdr_number.replace('-', '').replace('_', '').casefold() == norm:
-            return f
-    return candidates[0] if candidates else None
+def _parse_int_id(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.strip().isdigit():
+        try:
+            return int(value.strip())
+        except ValueError:
+            return None
+    return None
 
 
 def _require_confirmation(
@@ -326,7 +321,7 @@ async def handle_cancel_release_request(
     if confirmation:
         return confirmation
 
-    release_request_id = arguments.get('release_request_id')
+    release_request_id = _parse_int_id(arguments.get('release_request_id'))
     if not release_request_id:
         return DispatchResult(
             success=False,
@@ -363,6 +358,7 @@ async def handle_cancel_release_request(
             error='Only pending or under review release requests can be cancelled.',
         )
 
+    old_status = release.status
     release.status = 'cancelled'
     await session.flush()
 
@@ -370,7 +366,7 @@ async def handle_cancel_release_request(
     await audit_service.record(
         session, actor_user.id, 'refund', release.id,
         'RELEASE_CANCELLED', ip,
-        {'status': ['submitted', 'cancelled']},
+        {'status': [old_status, 'cancelled']},
         institution_id=actor_user.institution_id,
     )
     await session.commit()
@@ -410,16 +406,25 @@ async def handle_upload_corrected_document(
             error=f'FDR "{fdr_ref}" not found or not accessible.',
         )
 
-    # Document upload requires a file; this tool registers intent
-    # The actual file upload goes through the document API
+    # A binary correction file cannot be transferred through a JSON tool call.
+    # Do not fabricate a successful upload; direct the caller to the real
+    # multipart document endpoint with the resolved server-side identifiers.
+    document_type = arguments.get('document_type') or 'fdr_scan'
     return DispatchResult(
-        success=True,
+        success=False,
         tool_name='upload_corrected_document',
-        status='completed',
+        status='manual_upload_required',
+        error=(
+            'Corrected document files must be uploaded through the multipart '
+            'document API so the scan can be validated and stored.'
+        ),
         data={
-            'success': True,
+            'success': False,
+            'manual_upload_required': True,
             'fdr_number': fdr.fdr_number,
-            'message': 'Document upload intent registered. Use the document upload API to upload the file.',
+            'fdr_id': fdr.id,
+            'document_type': document_type,
+            'upload_endpoint': f'/api/v1/documents/{fdr.id}?doc_type={document_type}',
         },
         source_references=[{'type': 'fdr', 'reference': fdr.fdr_number}],
     )
@@ -492,20 +497,19 @@ async def handle_confirm_action(
     ip: str,
     user_agent: str,
 ) -> DispatchResult:
-    action_id = arguments.get('action_id')
+    action_id = _parse_int_id(arguments.get('action_id'))
     if not action_id:
         return DispatchResult(
             success=False,
             tool_name='confirm_action',
             status='invalid_arguments',
-            error='action_id is required.',
+            error='action_id must be an integer identifier.',
         )
 
-    # Look up the pending confirmation
-    from app.models.workflow import CommandExecution
     cmd = await session.scalar(
         select(CommandExecution).where(
-            CommandExecution.id == int(action_id) if str(action_id).isdigit() else -1,
+            CommandExecution.id == action_id,
+            CommandExecution.user_id == actor_user.id,
         )
     )
     if not cmd:
@@ -516,6 +520,88 @@ async def handle_confirm_action(
             error='Pending action not found.',
         )
 
+    if cmd.status != 'planned':
+        if cmd.status in {
+            'confirmed', 'scheduled', 'running', 'succeeded',
+            'partially_completed', 'blocked',
+        }:
+            return DispatchResult(
+                success=True,
+                tool_name='confirm_action',
+                status='completed',
+                data={
+                    'success': True,
+                    'action_id': action_id,
+                    'status': cmd.status,
+                    'already_confirmed': True,
+                },
+            )
+        return DispatchResult(
+            success=False,
+            tool_name='confirm_action',
+            status='ineligible',
+            error=f'Action in status "{cmd.status}" cannot be confirmed.',
+            data={'action_id': action_id, 'status': cmd.status},
+        )
+
+    requested_plan_hash = arguments.get('plan_hash')
+    stored_plan_hash = cmd.plan_hash or (cmd.interpreted_plan or {}).get('plan_hash')
+    if requested_plan_hash and stored_plan_hash and requested_plan_hash != stored_plan_hash:
+        return DispatchResult(
+            success=False,
+            tool_name='confirm_action',
+            status='plan_changed',
+            error='The supplied plan_hash does not match the stored plan; re-plan before confirming.',
+        )
+    plan_hash = requested_plan_hash or stored_plan_hash
+    if not plan_hash:
+        return DispatchResult(
+            success=False,
+            tool_name='confirm_action',
+            status='invalid_arguments',
+            error='Pending action has no plan hash and cannot be confirmed.',
+        )
+
+    from app.services import audit_service, command_service
+    try:
+        await command_service.confirm(session, actor_user, cmd.id, plan_hash)
+    except NotFound:
+        return DispatchResult(
+            success=False,
+            tool_name='confirm_action',
+            status='not_found',
+            error='Pending action not found.',
+        )
+    except PermissionDenied as exc:
+        return DispatchResult(
+            success=False,
+            tool_name='confirm_action',
+            status='unauthorized',
+            error=str(exc) or 'Not authorized to confirm this action.',
+        )
+    except InvalidStateTransition as exc:
+        await session.rollback()
+        return DispatchResult(
+            success=False,
+            tool_name='confirm_action',
+            status='plan_changed',
+            error=str(exc) or 'The action plan changed; re-plan before confirming.',
+        )
+
+    await audit_service.record(
+        session, actor_user.id, 'command', cmd.id,
+        'ACTION_CONFIRMED_VIA_ASSISTANT', ip,
+        {'status': ['planned', cmd.status], 'plan_hash': [None, plan_hash]},
+        institution_id=actor_user.institution_id,
+    )
+    await session.commit()
+
+    from app.core.config import get_settings
+    if get_settings().celery_task_always_eager:
+        from app.services.local_execution_service import run_inline_command_if_enabled
+        await run_inline_command_if_enabled(session, cmd.id)
+        await session.refresh(cmd)
+
     return DispatchResult(
         success=True,
         tool_name='confirm_action',
@@ -523,7 +609,9 @@ async def handle_confirm_action(
         data={
             'success': True,
             'action_id': action_id,
-            'message': 'Action confirmed. The pending operation will be executed.',
+            'status': cmd.status,
+            'execution_stage': cmd.execution_stage,
+            'queued': cmd.status in {'confirmed', 'scheduled', 'running'},
         },
     )
 
@@ -537,19 +625,19 @@ async def handle_get_action_status(
     ip: str,
     user_agent: str,
 ) -> DispatchResult:
-    action_id = arguments.get('action_id')
+    action_id = _parse_int_id(arguments.get('action_id'))
     if not action_id:
         return DispatchResult(
             success=False,
             tool_name='get_action_status',
             status='invalid_arguments',
-            error='action_id is required.',
+            error='action_id must be an integer identifier.',
         )
 
-    from app.models.workflow import CommandExecution
     cmd = await session.scalar(
         select(CommandExecution).where(
-            CommandExecution.id == int(action_id) if str(action_id).isdigit() else -1,
+            CommandExecution.id == action_id,
+            CommandExecution.user_id == actor_user.id,
         )
     )
     if not cmd:
@@ -560,6 +648,17 @@ async def handle_get_action_status(
             error='Action not found.',
         )
 
+    steps_summary = []
+    for step in cmd.steps or []:
+        if not isinstance(step, dict):
+            continue
+        steps_summary.append({
+            'step': step.get('step'),
+            'tool': step.get('tool'),
+            'status': step.get('status'),
+            'error': step.get('error'),
+        })
+
     return DispatchResult(
         success=True,
         tool_name='get_action_status',
@@ -568,10 +667,16 @@ async def handle_get_action_status(
             'status': cmd.status,
             'details': {
                 'command_id': cmd.id,
-                'raw_command': cmd.raw_command,
-                'authorization_result': cmd.authorization_result,
-                'agent_thread_id': cmd.agent_thread_id,
-                'agent_checkpoint_id': cmd.agent_checkpoint_id,
+                'status': cmd.status,
+                'execution_stage': cmd.execution_stage,
+                'requires_confirmation': bool(cmd.requires_confirmation),
+                'confirmed_at': cmd.confirmed_at.isoformat() if cmd.confirmed_at else None,
+                'scheduled_at': cmd.scheduled_at.isoformat() if cmd.scheduled_at else None,
+                'queued_at': cmd.queued_at.isoformat() if cmd.queued_at else None,
+                'created_at': cmd.created_at.isoformat() if cmd.created_at else None,
+                'updated_at': cmd.updated_at.isoformat() if cmd.updated_at else None,
+                'result_summary': (cmd.result_summary or '')[:1000],
+                'steps': steps_summary,
             },
         },
     )
@@ -590,19 +695,19 @@ async def handle_retry_failed_action(
     if confirmation:
         return confirmation
 
-    action_id = arguments.get('action_id')
+    action_id = _parse_int_id(arguments.get('action_id'))
     if not action_id:
         return DispatchResult(
             success=False,
             tool_name='retry_failed_action',
             status='invalid_arguments',
-            error='action_id is required.',
+            error='action_id must be an integer identifier.',
         )
 
-    from app.models.workflow import CommandExecution
     cmd = await session.scalar(
         select(CommandExecution).where(
-            CommandExecution.id == int(action_id) if str(action_id).isdigit() else -1,
+            CommandExecution.id == action_id,
+            CommandExecution.user_id == actor_user.id,
         )
     )
     if not cmd:
@@ -613,13 +718,93 @@ async def handle_retry_failed_action(
             error='Action not found.',
         )
 
-    if cmd.status not in ('failed', 'rejected'):
+    if cmd.status != 'failed':
         return DispatchResult(
             success=False,
             tool_name='retry_failed_action',
             status='ineligible',
-            error='Only failed or rejected actions can be retried.',
+            error='Only failed actions can be retried.',
+            data={'action_id': action_id, 'status': cmd.status},
         )
+
+    stored_plan_hash = cmd.plan_hash or (cmd.interpreted_plan or {}).get('plan_hash')
+    if not stored_plan_hash:
+        return DispatchResult(
+            success=False,
+            tool_name='retry_failed_action',
+            status='ineligible',
+            error='This failed action has no stored executable plan to retry.',
+        )
+
+    # Reset persisted execution state so the real command executor re-runs the
+    # approved plan from scratch (no already-completed step is duplicated).
+    from datetime import datetime, timezone
+    cmd.status = 'planned'
+    cmd.execution_stage = 'planned'
+    cmd.confirmed_by = None
+    cmd.confirmed_at = None
+    cmd.queue_name = None
+    cmd.queued_at = None
+    cmd.claimed_at = None
+    cmd.last_heartbeat_at = None
+    cmd.worker_identity = None
+    cmd.worker_lease_until = None
+    cmd.result_summary = None
+    cmd.steps = []
+    cmd.updated_at = datetime.now(timezone.utc)
+    await session.flush()
+
+    from app.services import audit_service, command_service
+    try:
+        await command_service.confirm(session, actor_user, cmd.id, stored_plan_hash)
+    except NotFound:
+        await session.rollback()
+        return DispatchResult(
+            success=False,
+            tool_name='retry_failed_action',
+            status='not_found',
+            error='Action not found.',
+        )
+    except PermissionDenied as exc:
+        await session.rollback()
+        return DispatchResult(
+            success=False,
+            tool_name='retry_failed_action',
+            status='unauthorized',
+            error=str(exc) or 'Not authorized to retry this action.',
+        )
+    except InvalidStateTransition as exc:
+        await session.rollback()
+        return DispatchResult(
+            success=False,
+            tool_name='retry_failed_action',
+            status='plan_changed',
+            error=str(exc) or 'The action plan changed; re-plan before retrying.',
+        )
+
+    # The original outbox row used the initial execution key; use a distinct
+    # key per retry attempt so the transactional outbox dispatches the retry.
+    attempt = int(cmd.dispatch_recovery_attempts or 0) + 1
+    cmd.dispatch_recovery_attempts = attempt
+    retry_key = f'command:{cmd.id}:retry:{attempt}:{stored_plan_hash}'
+    from app.services.outbox_service import enqueue as enqueue_outbox
+    await enqueue_outbox(
+        session, str(cmd.id), 'COMMAND_EXECUTE', {'command_id': cmd.id},
+        retry_key,
+    )
+    await audit_service.record(
+        session, actor_user.id, 'command', cmd.id,
+        'ACTION_RETRY_QUEUED', ip,
+        {'status': ['failed', cmd.status], 'attempt': [attempt - 1, attempt]},
+        institution_id=actor_user.institution_id,
+    )
+    await session.commit()
+
+    from app.core.config import get_settings
+    if get_settings().celery_task_always_eager:
+        from app.services.local_execution_service import run_inline_command_if_enabled
+        await run_inline_command_if_enabled(session, cmd.id)
+        await session.refresh(cmd)
 
     return DispatchResult(
         success=True,
@@ -628,7 +813,9 @@ async def handle_retry_failed_action(
         data={
             'success': True,
             'action_id': action_id,
-            'message': 'Action retry initiated.',
+            'status': cmd.status,
+            'execution_stage': cmd.execution_stage,
+            'retry_attempt': attempt,
         },
     )
 
@@ -642,19 +829,16 @@ async def handle_download_document(
     ip: str,
     user_agent: str,
 ) -> DispatchResult:
-    document_id = arguments.get('document_id')
+    document_id = _parse_int_id(arguments.get('document_id'))
     if not document_id:
         return DispatchResult(
             success=False,
             tool_name='download_document',
             status='invalid_arguments',
-            error='document_id is required.',
+            error='document_id must be an integer identifier.',
         )
 
     from app.models.document import Document
-    from app.models.fdr import FDR
-    from sqlalchemy import select
-
     doc = await session.get(Document, document_id)
     if not doc:
         return DispatchResult(
@@ -664,7 +848,7 @@ async def handle_download_document(
             error='Document not found.',
         )
 
-    # Verify institution access
+    # Verify institution access through the owning FDR
     fdr = await session.get(FDR, doc.fdr_id)
     if not fdr or fdr.institution_id != actor_user.institution_id:
         return DispatchResult(
@@ -674,14 +858,29 @@ async def handle_download_document(
             error='Not authorized to download this document.',
         )
 
+    from app.integrations import storage_client
+    import asyncio
+    try:
+        download_url = await asyncio.to_thread(storage_client.presign, doc.s3_key, 300)
+    except Exception:
+        return DispatchResult(
+            success=False,
+            tool_name='download_document',
+            status='unavailable',
+            error='Document storage is currently unavailable.',
+        )
+
     return DispatchResult(
         success=True,
         tool_name='download_document',
         status='completed',
         data={
-            'download_url': f'/api/v1/documents/{document_id}/presigned-url',
-            'document_id': document_id,
+            'download_url': download_url,
+            'document_id': doc.id,
+            'doc_type': doc.doc_type,
+            'fdr_number': fdr.fdr_number,
         },
+        source_references=[{'type': 'fdr', 'reference': fdr.fdr_number}],
     )
 
 
@@ -712,13 +911,31 @@ async def handle_download_case_report(
             error=f'FDR "{fdr_ref}" not found or not accessible.',
         )
 
+    from app.services import verification_service
+    try:
+        report = await verification_service.get_report(
+            session, fdr.id, institution_id=actor_user.institution_id,
+            include_review_assessment=False,
+        )
+    except NotFound:
+        return DispatchResult(
+            success=False,
+            tool_name='download_case_report',
+            status='not_found',
+            error='Verification report not found.',
+        )
+
     return DispatchResult(
         success=True,
         tool_name='download_case_report',
         status='completed',
         data={
-            'download_url': f'/api/v1/fdrs/{fdr.id}/presigned-url',
+            'download_url': f'/api/v1/verification/{fdr.id}/report',
+            'report_available': True,
             'fdr_number': fdr.fdr_number,
+            'trust_badge': report.get('trust_badge'),
+            'discrepancy_count': len(report.get('discrepancies') or []),
+            'processing': report.get('processing'),
         },
         source_references=[{'type': 'fdr', 'reference': fdr.fdr_number}],
     )
@@ -733,13 +950,27 @@ async def handle_download_institution_report(
     ip: str,
     user_agent: str,
 ) -> DispatchResult:
+    from app.services import dashboard_service
+    try:
+        metrics = await dashboard_service.institution_metrics(
+            session, actor_user.institution_id,
+        )
+    except Exception:
+        return DispatchResult(
+            success=False,
+            tool_name='download_institution_report',
+            status='unavailable',
+            error='Institution report data is currently unavailable.',
+        )
+
     return DispatchResult(
         success=True,
         tool_name='download_institution_report',
         status='completed',
         data={
-            'download_url': f'/api/v1/institutions/{actor_user.institution_id}/report',
+            'download_url': '/api/v1/dashboard/institution',
             'institution_id': actor_user.institution_id,
+            'metrics': metrics.model_dump(mode='json') if hasattr(metrics, 'model_dump') else metrics,
         },
     )
 

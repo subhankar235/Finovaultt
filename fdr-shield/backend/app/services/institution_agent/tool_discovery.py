@@ -12,8 +12,10 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from app.services.institution_agent.runtime import get_institution_runtime
 from app.services.institution_agent.state import InstitutionAssistantState
 from app.services.institution_tools import get_tool_catalog
+from app.services.institution_tools.dispatcher import list_available_tools
 
 logger = logging.getLogger(__name__)
 
@@ -33,8 +35,15 @@ async def tool_discovery_agent(state: InstitutionAssistantState) -> InstitutionA
     planned_tools = intent.get('tools', []) or plan.get('tools', [])
     requires_tools = bool(plan.get('requires_tools')) or bool(planned_tools)
 
-    # Get the full tool catalog (enabled tools only)
-    catalog = get_tool_catalog()
+    # Get the available tool catalog (enabled, available, and permitted for
+    # the authenticated actor). The dispatcher also enforces permissions at
+    # execution time, but filtering here prevents unavailable tools from ever
+    # being surfaced or selected.
+    actor_user, _, _, _ = get_institution_runtime(state)
+    if actor_user is not None:
+        catalog = await list_available_tools(actor_user)
+    else:
+        catalog = get_tool_catalog()
     by_name = {tool['name']: tool for tool in catalog}
 
     # Discover only the tools explicitly selected by the planner. General
@@ -52,9 +61,6 @@ async def tool_discovery_agent(state: InstitutionAssistantState) -> InstitutionA
                 continue
             discovered_tools.append(tool_meta)
             selected_tools.append(tool_meta)
-
-    # Filter by user role - institution users only see appropriate tools
-    # (The dispatcher will also enforce this at execution time)
 
     agent_trace.append({
         'agent': 'tool_discovery',

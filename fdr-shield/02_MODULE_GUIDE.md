@@ -146,6 +146,49 @@ configuration (Groq API key, model, provider routing) and its own tool registry.
 - `app/schemas/institution.py` — Updated AssistantMessageRequest/Response with new fields.
 - `tests/test_institution_ai_assistant.py` — 23 tests covering registry, dispatcher, LLM, graph, isolation.
 
+**Bounded autonomy additions (Phase 10+, additive to section 4.2 contracts):**
+- `app/models/agent_run.py` and migration `0042_institution_agent_runs` add
+  `institution_agent_runs` and `institution_agent_steps` for persisted run
+  snapshots, ordered steps, counters, pending confirmation link, and final result.
+  Migration `0041_institution_conversation_persistence` adds conversation storage.
+- `app/services/institution_agent/context_loader.py`, `planner.py`,
+  `verification.py`, `replanner.py`, `plan_schema.py`, `budget.py`, and
+  `run_store.py` implement context-before-planning, structured multi-step plans,
+  deterministic validation/RBAC/scope checks, verifier + bounded replanner loop,
+  persisted resumable runs, budgets, loop detection, and audit events.
+- `tool_execution.py` executes autonomous plans dependency-aware through the
+  central dispatcher with per-tool retries, budget enforcement, loop detection,
+  and exact saved-run confirmation resume. `retrieval_context.py` executes
+  bounded `rag_retrieve` steps with tenant-filtered evidence/citations; legacy
+  `requires_rag` behavior is preserved.
+- `institution_llm_service.py` adds institutional-only planner/critic/replanner/
+  grounded-reply methods and `sanitize_for_llm` redaction of confirmation tokens,
+  passwords, API keys, authorization headers and other secrets before prompts.
+- `institution_assistant_service.py`, `app/api/v1/institutions.py`, and
+  `app/schemas/institution.py` add run-aware responses (`run_id`, `run_status`,
+  `plan_summary`) plus `GET /institution/assistant/runs/{run_id}` and
+  `POST /institution/assistant/runs/{run_id}/cancel`; run access is owner-only
+  for institution users and same-institution official/admin scoped.
+- `rag_service.py` adds deterministic `rerank_results`; citations and evidence
+  are verified, and a refined query is retried only within the RAG budget.
+- Default autonomy flag is off: legacy single-tool pipeline and shadow-plan
+  storage remain available; autonomous planner/verifier/replanner run only when
+  `INSTITUTION_AGENT_AUTONOMY_ENABLED=true`. Hard budgets default to
+  `max_steps=6`, `max_tool_calls=8`, `max_replans=3`, `max_rag_calls=2`,
+  `max_llm_calls=6`, `per_tool_retries=1`, `run_timeout_seconds=90`.
+- Run audit actions are `AGENT_RUN_STARTED`, `AGENT_PLAN_CREATED`,
+  `AGENT_STEP_STARTED`, `AGENT_STEP_COMPLETED`, `AGENT_STEP_FAILED`,
+  `AGENT_VERIFICATION_COMPLETED`, `AGENT_REPLAN_TRIGGERED`,
+  `AGENT_RUN_COMPLETED`, `AGENT_RUN_FAILED`, `AGENT_RUN_CANCELLED`, plus
+  existing `TOOL_EXECUTED`, `TOOL_UNAUTHORIZED` and
+  `TOOL_CONFIRMATION_REJECTED`. Append-only audit chain validity is tested.
+- `tests/test_institution_tools_full.py` and
+  `tests/test_institution_agent_autonomy.py` cover tool registry/dispatcher,
+  legacy preservation, shadow mode, plan validation/caps, budgets/timeouts,
+  loop detection, verifier/replan/ask-user, confirmation pause/resume/cancel,
+  cross-tenant denial, RAG refinement/citations, LLM sanitization, migrations,
+  API route ordering and audit chains.
+
 **Key design:**
 - Dedicated `INSTITUTION_AI_ENABLED`, `INSTITUTION_GROQ_API_KEY`, `INSTITUTION_GROQ_MODEL`, etc.
   environment variables (see `.env.render.example`).
@@ -153,8 +196,9 @@ configuration (Groq API key, model, provider routing) and its own tool registry.
 - All state changes call `audit_service.record` in the same transaction.
 - Institution-level data isolation enforced at the dispatcher layer (FDR scope, institution scope).
 - Human-in-the-loop confirmation required for all state-changing (Category B) tools.
-- RAG integration via pgvector hybrid search (semantic + keyword + RRF).
-- LangGraph checkpointer for resumable workflows.
+- RAG integration via pgvector hybrid search (semantic + keyword + RRF), reranking and citation checks.
+- Run state is persisted in PostgreSQL (`institution_agent_runs`/`institution_agent_steps`);
+  the optional LangGraph checkpointer remains disabled by default.
 
 ### RAG embedding provider
 

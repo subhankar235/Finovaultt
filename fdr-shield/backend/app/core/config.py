@@ -93,6 +93,9 @@ class Settings(BaseSettings):
     # Set ML_ANOMALY_DEMO=true for presentations; leave false (default) in real deployments.
     ml_anomaly_demo: bool = False
     google_client_id: str = ''
+    # Optional comma-separated email domains allowed for new Google official/admin
+    # applications. Empty means manual approval remains the only gate.
+    google_official_signup_domains: str = ''
 
     # Gemini embeddings for RAG (separate from the command LLM configuration).
     gemini_api_key: str = ''
@@ -119,6 +122,20 @@ class Settings(BaseSettings):
     # Optional institutional Gemini (only if a separate institutional account is configured)
     institution_gemini_api_key: str = ''
     institution_gemini_model: str = ''
+
+    # Bounded autonomous agent mode for the Institutional AI Assistant.
+    # Disabled by default; the legacy single-tool planner remains the active
+    # path until explicitly enabled. Shadow mode records an autonomous plan
+    # alongside the legacy plan without executing it.
+    institution_agent_autonomy_enabled: bool = False
+    institution_agent_shadow_mode: bool = False
+    institution_agent_max_steps: int = 6
+    institution_agent_max_tool_calls: int = 8
+    institution_agent_max_replans: int = 3
+    institution_agent_max_rag_calls: int = 2
+    institution_agent_max_llm_calls: int = 6
+    institution_agent_per_tool_retries: int = 1
+    institution_agent_run_timeout_seconds: int = 90
 
     @model_validator(mode='after')
     def validate_production_secrets(self):

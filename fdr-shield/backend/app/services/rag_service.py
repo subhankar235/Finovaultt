@@ -20,7 +20,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import select, text, func
+from sqlalchemy import and_, or_, select, text, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -138,10 +138,25 @@ async def ingest_document(
     """
     content_hash = hashlib.sha256(content.encode('utf-8')).hexdigest()
 
-    # Check if document with same content_hash already exists
-    existing = await session.scalar(
-        select(RAGDocument).where(RAGDocument.content_hash == content_hash)
+    # Check if an equivalent document already exists within the same tenant
+    # and source scope. Deduplication must never return another institution's
+    # document (or collapse two institutions' identical scans into one row).
+    existing_stmt = select(RAGDocument).where(
+        RAGDocument.content_hash == content_hash,
+        RAGDocument.document_type == document_type,
+        RAGDocument.source_type == source_type,
     )
+    if institution_id is None:
+        existing_stmt = existing_stmt.where(RAGDocument.institution_id.is_(None))
+    else:
+        existing_stmt = existing_stmt.where(
+            RAGDocument.institution_id == institution_id,
+        )
+    if fdr_id is None:
+        existing_stmt = existing_stmt.where(RAGDocument.fdr_id.is_(None))
+    else:
+        existing_stmt = existing_stmt.where(RAGDocument.fdr_id == fdr_id)
+    existing = await session.scalar(existing_stmt)
     if existing:
         logger.info(
             'Document with content_hash %s already exists (id=%d)',
@@ -223,15 +238,24 @@ async def semantic_search(
         .where(RAGDocumentChunk.embedding.is_not(None))
     )
 
-    # Apply tenant isolation
+    # Apply tenant isolation. Institution callers see their own documents plus
+    # AICTE-wide policy documents (institution_id NULL, access_scope aicte).
+    # Callers without an institution only see AICTE-wide documents.
     if institution_id is not None:
-        stmt = stmt.where(RAGDocument.institution_id == institution_id)
-    elif fdr_id is not None:
-        stmt = stmt.join(FDR, FDR.id == RAGDocument.fdr_id).where(
-            FDR.institution_id.is_not(None)
+        stmt = stmt.where(or_(
+            RAGDocument.institution_id == institution_id,
+            and_(
+                RAGDocument.institution_id.is_(None),
+                RAGDocument.access_scope == 'aicte',
+            ),
+        ))
+    else:
+        stmt = stmt.where(
+            RAGDocument.institution_id.is_(None),
+            RAGDocument.access_scope == 'aicte',
         )
-        # For AICTE officials, they can see all institutions' documents
-        # but we still scope to non-null institution_id for document ownership
+    if fdr_id is not None:
+        stmt = stmt.where(RAGDocument.fdr_id == fdr_id)
 
     if document_type:
         stmt = stmt.where(RAGDocument.document_type == document_type)
@@ -315,13 +339,22 @@ async def keyword_search(
         .where(func.to_tsvector('english', RAGDocumentChunk.content).op('@@')(func.to_tsquery('english', tsquery)))
     )
 
-    # Apply tenant isolation
+    # Apply the same tenant isolation as semantic_search.
     if institution_id is not None:
-        stmt = stmt.where(RAGDocument.institution_id == institution_id)
-    elif fdr_id is not None:
-        stmt = stmt.join(FDR, FDR.id == RAGDocument.fdr_id).where(
-            FDR.institution_id.is_not(None)
+        stmt = stmt.where(or_(
+            RAGDocument.institution_id == institution_id,
+            and_(
+                RAGDocument.institution_id.is_(None),
+                RAGDocument.access_scope == 'aicte',
+            ),
+        ))
+    else:
+        stmt = stmt.where(
+            RAGDocument.institution_id.is_(None),
+            RAGDocument.access_scope == 'aicte',
         )
+    if fdr_id is not None:
+        stmt = stmt.where(RAGDocument.fdr_id == fdr_id)
 
     if document_type:
         stmt = stmt.where(RAGDocument.document_type == document_type)
@@ -428,6 +461,51 @@ async def hybrid_search(
     return final_results
 
 
+def rerank_results(
+    results: List[dict],
+    query_text: str,
+    *,
+    top_k: Optional[int] = None,
+) -> List[dict]:
+    """Deterministically rerank retrieved chunks using similarity + lexical overlap.
+
+    Preserves tenant filtering (input results are already tenant-scoped) and
+    returns a stable ordering with the original similarity retained.
+    """
+    if not results:
+        return []
+    query_terms = {
+        term for term in re.findall(r'[a-z0-9]+', (query_text or '').lower())
+        if len(term) > 2
+    }
+    scored: List[tuple[float, int, dict]] = []
+    for index, result in enumerate(results):
+        content = str(result.get('content') or '').lower()
+        content_terms = set(re.findall(r'[a-z0-9]+', content))
+        overlap = (
+            len(query_terms & content_terms) / len(query_terms)
+            if query_terms else 0.0
+        )
+        try:
+            similarity = float(result.get('similarity', 0.0) or 0.0)
+        except (TypeError, ValueError):
+            similarity = 0.0
+        # Keep the original similarity dominant; lexical overlap breaks ties
+        # and slightly boosts chunks that explicitly cover the query terms.
+        combined = similarity + (0.05 * overlap)
+        enriched = {
+            **result,
+            'rerank_score': round(combined, 4),
+            'lexical_overlap': round(overlap, 4),
+        }
+        scored.append((combined, -index, enriched))
+    scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    ranked = [item[2] for item in scored]
+    if top_k is not None:
+        ranked = ranked[:max(1, int(top_k))]
+    return ranked
+
+
 async def assemble_context(
     session: AsyncSession,
     *,
@@ -458,6 +536,7 @@ async def assemble_context(
         source_type=source_type,
         top_k=top_k,
     )
+    results = rerank_results(results, query_text, top_k=top_k)
 
     if not results:
         return {
@@ -474,7 +553,7 @@ async def assemble_context(
     for i, result in enumerate(results):
         citation_id = f'[{i+1}]'
         context_parts.append(
-            f'[{citation_id}] {result["content"]}'
+            f'{citation_id} {result["content"]}'
         )
         sources.append({
             'citation_id': citation_id,
