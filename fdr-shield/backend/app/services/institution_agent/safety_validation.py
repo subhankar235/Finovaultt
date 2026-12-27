@@ -65,6 +65,28 @@ async def safety_validation_agent(state: InstitutionAssistantState) -> Instituti
     errors: list[str] = list(state.get('errors', []))
     agent_trace: list[dict[str, Any]] = list(state.get('agent_trace', []))
 
+    from app.services.institution_agent.runtime import get_institution_runtime
+
+    actor_user, session, ip, _ = get_institution_runtime(state)
+
+    async def _audit_safety(action: str, delta: dict[str, Any]) -> None:
+        if session is None or actor_user is None:
+            return
+        try:
+            from app.services import audit_service
+            await audit_service.record(
+                session,
+                getattr(actor_user, 'id', None),
+                'user',
+                int(getattr(actor_user, 'id', 0) or 0),
+                action,
+                ip,
+                delta,
+                institution_id=getattr(actor_user, 'institution_id', None),
+            )
+        except Exception:
+            logger.warning('Failed to audit safety event %s.', action, exc_info=True)
+
     user_message = state.get('user_message', '')
 
     # 1. Prompt injection detection
@@ -77,17 +99,27 @@ async def safety_validation_agent(state: InstitutionAssistantState) -> Instituti
             'result': 'blocked',
             'details': injection_result,
         })
+        await _audit_safety('PROMPT_INJECTION_DETECTED', {
+            'risk_level': [None, injection_result.get('risk_level')],
+            'matched_pattern': [None, injection_result.get('matched_pattern')],
+        })
         # Redact the message but continue with a safe version
         state['user_message'] = _redact_sensitive_data(user_message)
 
     # 2. Check for sensitive data in the message
+    current_message = state.get('user_message', user_message)
     if '@' in user_message or re.search(r'\b\d{3}[-.]?\d{3}[-.]?\d{4}\b', user_message):
-        state['user_message'] = _redact_sensitive_data(state['user_message'])
-        agent_trace.append({
-            'agent': 'safety_validation',
-            'step': 'sensitive_data_redaction',
-            'result': 'redacted',
-        })
+        redacted_message = _redact_sensitive_data(current_message)
+        if redacted_message != current_message:
+            state['user_message'] = redacted_message
+            agent_trace.append({
+                'agent': 'safety_validation',
+                'step': 'sensitive_data_redaction',
+                'result': 'redacted',
+            })
+            await _audit_safety('SENSITIVE_DATA_REDACTED', {
+                'redacted': [False, True],
+            })
 
     # 3. Validate any tool references in the message are in the allowlist
     # (This is a lightweight check; full validation happens in tool_discovery)

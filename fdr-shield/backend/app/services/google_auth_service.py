@@ -11,17 +11,18 @@ import logging
 import secrets
 import uuid
 from datetime import datetime, timezone, timedelta
-from typing import Optional
 
 from google.oauth2 import id_token as google_id_token
 from google.auth.transport import requests as google_requests
 from sqlalchemy import select, func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.enums import AccountStatus, Role
 from app.core.exceptions import AuthError, RateLimitError
 from app.core.security import create_access_token, hash_token
+from app.models.institution import Institution
 from app.models.user import User
 from app.models.user_identity import UserIdentity
 from app.models.auth_records import RefreshToken, LoginAttempt
@@ -40,6 +41,22 @@ GOOGLE_ISSUERS = {'https://accounts.google.com', 'accounts.google.com'}
 
 GENERIC_INVALID = 'Invalid Google authentication.'
 
+PORTAL_ROLES = {
+    'institution': Role.INSTITUTION.value,
+    'official': Role.AICTE_OFFICIAL.value,
+    'admin': Role.ADMIN.value,
+}
+
+STATUS_MESSAGES = {
+    AccountStatus.PENDING_EMAIL_VERIFY.value: 'Your registration is awaiting administrator approval.',
+    AccountStatus.PENDING_APPROVAL.value: 'Your registration is awaiting administrator approval.',
+    AccountStatus.REJECTED.value: 'This application was not approved. Contact a Super Admin for assistance.',
+    AccountStatus.SUSPENDED.value: 'This account is temporarily suspended. Contact a Super Admin for assistance.',
+    AccountStatus.DISABLED.value: 'This account is disabled. Contact a Super Admin for assistance.',
+    AccountStatus.LOCKED.value: 'This account is temporarily locked. Try again later or contact a Super Admin.',
+    AccountStatus.INVITED.value: 'This account has not been activated. Contact a Super Admin for assistance.',
+}
+
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
@@ -53,10 +70,16 @@ class GoogleAuthError(AuthError):
     """Google authentication error with optional structured details for the frontend."""
 
     def __init__(self, message: str, *, code: str = 'GOOGLE_AUTH_FAILED',
-                 details: dict | None = None):
+                 details: dict | None = None, status_code: int = 401):
         super().__init__(message)
         self.code = code
         self.details = details or {}
+        self.status_code = status_code
+
+
+def _allowed_signup_domains() -> set[str]:
+    raw = getattr(get_settings(), 'google_official_signup_domains', '') or ''
+    return {part.strip().lower().lstrip('@') for part in raw.split(',') if part.strip()}
 
 
 async def _log_google_attempt(session: AsyncSession, email: str, portal: str,
@@ -78,6 +101,16 @@ async def _check_rate(session: AsyncSession, email: str, ip: str | None) -> None
         LoginAttempt.created_at >= since))
     if (email_count or 0) >= 10 or (ip_count or 0) >= 20:
         raise RateLimitError('Too many attempts. Try again later.')
+
+
+def _log_rejected(email: str, portal: str, ip: str | None, reason: str) -> None:
+    # Never include tokens, authorization headers, or full ID-token claims.
+    logger.info('google_auth_rejected', extra={
+        'email': email or '',
+        'portal': portal or '',
+        'ip': ip or '',
+        'failure_category': reason,
+    })
 
 
 async def verify_google_id_token(id_token_value: str) -> dict:
@@ -130,6 +163,70 @@ async def verify_google_id_token(id_token_value: str) -> dict:
     return id_info
 
 
+async def _validate_google_account(
+    session: AsyncSession,
+    user: User,
+    expected_role: str,
+    portal: str,
+    ip: str | None,
+    user_agent: str | None,
+) -> None:
+    """Apply the same account-state checks as password login before issuing a session."""
+    now = utcnow()
+    email = (user.email or '').lower()
+
+    if user.role != expected_role:
+        await _log_google_attempt(session, email, portal, False, 'WRONG_PORTAL', ip, user_agent)
+        await record(session, user.id, 'auth', user.id, 'LOGIN_FAILURE', ip or '', {
+            'portal': [None, portal],
+            'reason': [None, 'WRONG_PORTAL'],
+            'provider': [None, GOOGLE_PROVIDER],
+        })
+        _log_rejected(email, portal, ip, 'WRONG_PORTAL')
+        raise GoogleAuthError(
+            'This account is not registered for the selected portal.',
+            code='WRONG_PORTAL',
+            details={'portal': portal},
+        )
+
+    locked_until_future = bool(user.locked_until and _aware(user.locked_until) > now)
+    if user.status != AccountStatus.ACTIVE.value or not user.is_active or locked_until_future:
+        reason = 'ACCOUNT_LOCKED' if locked_until_future and user.status == AccountStatus.ACTIVE.value else user.status
+        await _log_google_attempt(session, email, portal, False, reason, ip, user_agent)
+        await record(session, user.id, 'auth', user.id, 'LOGIN_BLOCKED_BY_ACCOUNT_STATUS', ip or '', {
+            'status': [None, user.status],
+            'role': [None, user.role],
+            'provider': [None, GOOGLE_PROVIDER],
+        })
+        _log_rejected(email, portal, ip, reason)
+        message = STATUS_MESSAGES.get(
+            user.status,
+            'This account is temporarily locked. Try again later or contact a Super Admin.'
+            if locked_until_future else
+            'This account is inactive. Contact a Super Admin.',
+        )
+        raise GoogleAuthError(message, code='ACCOUNT_STATUS', status_code=403,
+                              details={'status': user.status})
+
+    if user.role == Role.INSTITUTION.value:
+        institution_status = await session.scalar(
+            select(Institution.status).where(Institution.id == user.institution_id))
+        if institution_status != 'active':
+            await _log_google_attempt(session, email, portal, False, 'INACTIVE_INSTITUTION', ip, user_agent)
+            await record(session, user.id, 'auth', user.id, 'LOGIN_BLOCKED_BY_ACCOUNT_STATUS', ip or '', {
+                'institution_status': [None, institution_status],
+                'role': [None, user.role],
+                'provider': [None, GOOGLE_PROVIDER],
+            })
+            _log_rejected(email, portal, ip, 'INACTIVE_INSTITUTION')
+            raise GoogleAuthError(
+                'Your institution account is not active. Contact an administrator for assistance.',
+                code='INSTITUTION_INACTIVE',
+                status_code=403,
+                details={'institution_status': institution_status},
+            )
+
+
 async def _complete_google_login(
     session: AsyncSession,
     user: User,
@@ -139,14 +236,12 @@ async def _complete_google_login(
 ) -> dict:
     """Complete a Google login by issuing the existing JWT session cookies.
 
-    This mirrors auth_service._complete_login but without password rehashing
-    (Google-only accounts have no password hash).
+    Account eligibility is validated before this function is called. This helper
+    never reactivates a suspended, disabled, pending, or locked account.
     """
     now = utcnow()
     user.failed_login_count = 0
     user.locked_until = None
-    user.status = AccountStatus.ACTIVE.value
-    user.is_active = True
     user.last_login_at = now
     family = str(uuid.uuid4())
     raw_refresh = secrets.token_urlsafe(48)
@@ -161,9 +256,25 @@ async def _complete_google_login(
     access = create_access_token(str(user.id), user.role,
                                  institution_id=user.institution_id,
                                  ver=user.session_version, sid=family)
+    logger.info('google_auth_succeeded', extra={
+        'user_id': user.id, 'email': user.email.lower(),
+        'portal': portal, 'ip': ip or '',
+    })
     return {'access_token': access, 'refresh_token': raw_refresh,
             'user': user_public(user), 'mfa_required': False,
             'provider': GOOGLE_PROVIDER}
+
+
+def _mfa_challenge(user: User, email: str, portal: str, ip: str | None,
+                   user_agent: str | None) -> dict:
+    return {
+        'mfa_required': True,
+        'mfa_token': create_access_token(str(user.id), user.role, 5,
+                                         token_type='mfa', mfa_pending=True,
+                                         portal=user.role),
+        'provider': GOOGLE_PROVIDER,
+        'email': email,
+    }
 
 
 async def authenticate_google(
@@ -179,8 +290,7 @@ async def authenticate_google(
     """
     # Normalize portal
     portal = (portal or '').strip()
-    valid_portals = {'institution', 'official', 'admin'}
-    if portal not in valid_portals:
+    if portal not in PORTAL_ROLES:
         raise GoogleAuthError('Invalid portal.', code='INVALID_PORTAL')
 
     await _check_rate(session, '', ip)
@@ -195,6 +305,10 @@ async def authenticate_google(
         raise GoogleAuthError('Google token missing required claims.',
                               code='MISSING_CLAIMS')
 
+    await _check_rate(session, email, ip)
+
+    expected_role = PORTAL_ROLES[portal]
+
     # --- Scenario B: Existing Google-linked user ---
     identity = await session.scalar(select(UserIdentity).where(
         UserIdentity.provider == GOOGLE_PROVIDER,
@@ -205,6 +319,26 @@ async def authenticate_google(
         if not user:
             raise GoogleAuthError('Google identity is linked to a missing account.',
                                   code='IDENTITY_ORPHANED')
+
+        await _validate_google_account(session, user, expected_role, portal, ip, user_agent)
+
+        if identity.provider_email != email:
+            previous_email = identity.provider_email
+            identity.provider_email = email
+            identity.updated_at = utcnow()
+            await session.flush()
+            await record(session, user.id, 'user', user.id, 'GOOGLE_EMAIL_UPDATED', ip or '', {
+                'provider_email': [previous_email, email],
+                'provider': [None, GOOGLE_PROVIDER],
+            })
+
+        if user.totp_secret or user.mfa_secret_enc:
+            await _log_google_attempt(session, email, portal, False, 'MFA_REQUIRED', ip, user_agent)
+            logger.info('google_auth_mfa_required', extra={
+                'user_id': user.id, 'email': email, 'portal': portal, 'ip': ip or '',
+            })
+            return _mfa_challenge(user, email, portal, ip, user_agent)
+
         return await _complete_google_login(session, user, portal, ip, user_agent)
 
     # --- Scenario C: Existing email/password user with matching email ---
@@ -212,6 +346,12 @@ async def authenticate_google(
         func.lower(User.email) == email))
     if user:
         # Do not auto-link solely by email. Require secure linking via manual login.
+        await _log_google_attempt(session, email, portal, False, 'LINK_REQUIRED', ip, user_agent)
+        await record(session, user.id, 'auth', user.id, 'LOGIN_FAILURE', ip or '', {
+            'portal': [None, portal], 'reason': [None, 'LINK_REQUIRED'],
+            'provider': [None, GOOGLE_PROVIDER],
+        })
+        _log_rejected(email, portal, ip, 'LINK_REQUIRED')
         raise GoogleAuthError(
             'An account with this email already exists. Sign in with your password '
             'first, then link your Google account from account settings.',
@@ -220,27 +360,10 @@ async def authenticate_google(
         )
 
     # --- Scenario A: New Google user ---
-    # Apply the relevant portal's existing registration policy.
-    # Never grant privileged roles automatically.
-    portal_roles = {
-        'institution': Role.INSTITUTION.value,
-        'official': Role.AICTE_OFFICIAL.value,
-        'admin': Role.ADMIN.value,
-    }
-    expected_role = portal_roles.get(portal)
-    if expected_role is None:
-        raise GoogleAuthError('Invalid portal for Google registration.',
-                              code='INVALID_PORTAL')
-
-    # Check for duplicate email (already handled above, but double-check race)
-    if await session.scalar(select(User.id).where(func.lower(User.email) == email)):
-        raise GoogleAuthError('An account with this email already exists.',
-                              code='EMAIL_EXISTS')
-
-    now = utcnow()
-
     # Institution users require institution details that Google doesn't provide
     if expected_role == Role.INSTITUTION.value:
+        await _log_google_attempt(session, email, portal, False, 'INSTITUTION_REQUIRED', ip, user_agent)
+        _log_rejected(email, portal, ip, 'INSTITUTION_REQUIRED')
         raise GoogleAuthError(
             'Institution accounts require institution details. Please register '
             'through the institution registration page first.',
@@ -248,6 +371,25 @@ async def authenticate_google(
             details={'email': email},
         )
 
+    allowed_domains = _allowed_signup_domains()
+    if allowed_domains:
+        domain = email.rsplit('@', 1)[-1]
+        if domain not in allowed_domains:
+            await _log_google_attempt(session, email, portal, False, 'EMAIL_DOMAIN_NOT_ALLOWED', ip, user_agent)
+            await record(session, None, 'auth', 0, 'LOGIN_FAILURE', ip or '', {
+                'portal': [None, portal],
+                'reason': [None, 'EMAIL_DOMAIN_NOT_ALLOWED'],
+                'provider': [None, GOOGLE_PROVIDER],
+            })
+            _log_rejected(email, portal, ip, 'EMAIL_DOMAIN_NOT_ALLOWED')
+            raise GoogleAuthError(
+                'Google sign-up for this portal is restricted to approved email domains.',
+                code='EMAIL_DOMAIN_NOT_ALLOWED',
+                status_code=403,
+                details={'email': email},
+            )
+
+    now = utcnow()
     # AICTE Official and Super Admin applications require approval
     status = AccountStatus.PENDING_APPROVAL.value
     is_active = False
@@ -255,7 +397,7 @@ async def authenticate_google(
 
     user = User(
         email=email,
-        full_name=full_name,
+        full_name=full_name or email.split('@', 1)[0],
         password_hash=None,  # No password for Google-only accounts
         role=expected_role,
         institution_id=institution_id,
@@ -279,6 +421,7 @@ async def authenticate_google(
     ))
     await session.flush()
 
+    await _log_google_attempt(session, email, portal, False, 'ACCOUNT_PENDING', ip, user_agent)
     await record(session, user.id, 'user', user.id,
                  'GOOGLE_REGISTERED', ip or '',
                  {'role': [None, user.role], 'status': [None, user.status],
@@ -289,6 +432,9 @@ async def authenticate_google(
         f'<p>Your NidhiTrack account has been registered using Google Sign-In '
         f'({email}). It is awaiting administrator approval.</p>',
     )
+    logger.info('google_auth_registered_pending', extra={
+        'user_id': user.id, 'email': email, 'portal': portal, 'ip': ip or '',
+    })
 
     # Pending approval - cannot log in yet
     raise GoogleAuthError(
@@ -297,6 +443,20 @@ async def authenticate_google(
         code='ACCOUNT_PENDING',
         details={'email': email},
     )
+
+
+async def get_identity_status(session: AsyncSession, user: User) -> dict:
+    """Return the user's linked sign-in methods for the Account Security page."""
+    identity = await session.scalar(select(UserIdentity).where(
+        UserIdentity.user_id == user.id,
+        UserIdentity.provider == GOOGLE_PROVIDER,
+    ))
+    return {
+        'google_linked': identity is not None,
+        'google_email': identity.provider_email if identity else None,
+        'has_password': bool(user.password_hash),
+        'provider': GOOGLE_PROVIDER,
+    }
 
 
 async def link_google_to_existing_user(
@@ -311,18 +471,32 @@ async def link_google_to_existing_user(
     Used when a Google email matches an existing manual account and the user
     wants to add Google as a login method.
     """
+    now = utcnow()
+    if user.status != AccountStatus.ACTIVE.value or not user.is_active or (
+            user.locked_until and _aware(user.locked_until) > now):
+        raise GoogleAuthError('Your account must be active to link Google.',
+                              code='ACCOUNT_STATUS', status_code=403,
+                              details={'status': user.status})
+    if user.role == Role.INSTITUTION.value:
+        institution_status = await session.scalar(
+            select(Institution.status).where(Institution.id == user.institution_id))
+        if institution_status != 'active':
+            raise GoogleAuthError('Your institution account must be active to link Google.',
+                                  code='INSTITUTION_INACTIVE', status_code=403)
+
     id_info = await verify_google_id_token(id_token_value)
     google_sub = id_info.get('sub')
     email = (id_info.get('email') or '').lower().strip()
 
     if not google_sub or not email:
         raise GoogleAuthError('Google token missing required claims.',
-                              code='MISSING_CLAIMS')
+                              code='MISSING_CLAIMS', status_code=400)
 
     # Confirm the Google email matches the user's email
-    if user.email.lower() != email:
+    if (user.email or '').lower() != email:
         raise GoogleAuthError('Google account email does not match your account email.',
-                              code='EMAIL_MISMATCH')
+                              code='EMAIL_MISMATCH', details={'email': email},
+                              status_code=400)
 
     # Check if this Google sub is already linked to another user
     existing_identity = await session.scalar(select(UserIdentity).where(
@@ -331,7 +505,7 @@ async def link_google_to_existing_user(
     ))
     if existing_identity and existing_identity.user_id != user.id:
         raise GoogleAuthError('This Google account is already linked to another user.',
-                              code='GOOGLE_ALREADY_LINKED')
+                              code='GOOGLE_ALREADY_LINKED', status_code=409)
 
     # Check if this user already has a Google identity
     user_identity = await session.scalar(select(UserIdentity).where(
@@ -339,20 +513,73 @@ async def link_google_to_existing_user(
         UserIdentity.provider == GOOGLE_PROVIDER,
     ))
     if user_identity:
-        # Already linked - just update
+        # Already linked - keep provider claims fresh and return idempotently.
         user_identity.provider_subject = google_sub
         user_identity.provider_email = email
-        user_identity.updated_at = utcnow()
+        user_identity.updated_at = now
     else:
         session.add(UserIdentity(
             user_id=user.id,
             provider=GOOGLE_PROVIDER,
             provider_subject=google_sub,
             provider_email=email,
-            created_at=utcnow(),
-            updated_at=utcnow(),
+            created_at=now,
+            updated_at=now,
         ))
-    await session.flush()
+    try:
+        await session.flush()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise GoogleAuthError('This Google account is already linked to another user.',
+                              code='GOOGLE_ALREADY_LINKED', status_code=409) from exc
     await record(session, user.id, 'user', user.id, 'GOOGLE_LINKED', ip or '',
                  {'provider': [None, GOOGLE_PROVIDER], 'email': [None, email]})
-    return {'linked': True, 'email': email, 'provider': GOOGLE_PROVIDER}
+    logger.info('google_auth_linked', extra={
+        'user_id': user.id, 'email': email, 'ip': ip or '',
+    })
+    return {
+        'linked': True,
+        'google_linked': True,
+        'google_email': email,
+        'email': email,
+        'provider': GOOGLE_PROVIDER,
+        'has_password': bool(user.password_hash),
+    }
+
+
+async def unlink_google_from_user(
+    session: AsyncSession,
+    user: User,
+    ip: str | None = None,
+) -> dict:
+    """Remove Google as a sign-in method when a password remains available."""
+    if not user.password_hash:
+        raise GoogleAuthError(
+            'Google is your only sign-in method. Set a password before unlinking Google.',
+            code='LAST_LOGIN_METHOD',
+            status_code=409,
+            details={'has_password': False},
+        )
+
+    identity = await session.scalar(select(UserIdentity).where(
+        UserIdentity.user_id == user.id,
+        UserIdentity.provider == GOOGLE_PROVIDER,
+    ))
+    unlinked = False
+    if identity:
+        await session.delete(identity)
+        await session.flush()
+        await record(session, user.id, 'user', user.id, 'GOOGLE_UNLINKED', ip or '',
+                     {'provider': [GOOGLE_PROVIDER, None]})
+        logger.info('google_auth_unlinked', extra={
+            'user_id': user.id, 'email': (user.email or '').lower(), 'ip': ip or '',
+        })
+        unlinked = True
+
+    return {
+        'unlinked': unlinked,
+        'google_linked': False,
+        'google_email': None,
+        'has_password': True,
+        'provider': GOOGLE_PROVIDER,
+    }

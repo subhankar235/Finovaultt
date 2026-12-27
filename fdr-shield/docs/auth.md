@@ -9,7 +9,7 @@
 
 | Item | Decision |
 |---|---|
-| Auth type | Manual: email/username + password (no third-party login) |
+| Auth type | Email/password plus optional Google Sign-In (ID-token verification only; no Gmail/Drive/Calendar access) |
 | Roles | `INSTITUTION`, `AICTE_OFFICIAL`, `ADMIN` (exactly 3) |
 | Login page | One shared login at `/login`; selected portal is checked against the database-verified role before session issuance |
 | Session | Short-lived access JWT + rotating refresh token, both in **httpOnly cookies** |
@@ -439,3 +439,63 @@ Add refresh rotation, registration/approval and reset flows afterwards.
 5. Should institutions self-register, or will Admin pre-create all institution accounts?
 6. Is MFA required for Official/Admin?
 7. Is Redis available for rate limiting?
+
+---
+
+## 13. Google Sign-In and Account Security (implemented)
+
+Google Sign-In uses Google Identity Services in the browser and Google's official
+ID-token verification on the backend. No redirect URI, OAuth client secret, or
+Google API scopes are required.
+
+### Configuration
+| Variable | Where | Notes |
+|---|---|---|
+| `GOOGLE_CLIENT_ID` | backend env | Web client ID; must match the frontend value. Not a secret. |
+| `VITE_GOOGLE_CLIENT_ID` | frontend build env | Same Web client ID. Use separate Web client IDs for local development and production; add each frontend origin to that client's Authorized JavaScript origins in Google Cloud Console. |
+| `GOOGLE_OFFICIAL_SIGNUP_DOMAINS` | backend env | Optional comma-separated domain allowlist for new Google official/admin applications (for example `aicte.gov.in,example.org`). Empty means no domain restriction; applications still require manual approval. |
+
+`.env.example` and `.env.render.example` contain blank templates only. Set real
+environment values in the deployment secret manager or host environment. If
+`GOOGLE_CLIENT_ID` is empty, the backend returns `GOOGLE_NOT_CONFIGURED`; if
+`VITE_GOOGLE_CLIENT_ID` is empty, the Google button is not rendered.
+
+### Policy
+- Existing Google-linked accounts pass the same account checks as password login:
+  the role must match the selected portal, the user must be `ACTIVE` and active,
+  must not be locked, and institution users require an active institution. Blocked
+  or failed Google attempts are recorded in `login_attempts` and audited;
+  suspended, disabled, or pending accounts are never reactivated.
+- If TOTP MFA is enabled on the account, a successful Google auth returns
+  `{mfa_required: true, user: null}` and sets an `mfa_token` cookie. The existing
+  `/mfa` screen calls `POST /auth/mfa/verify`, which issues the normal session
+  cookies. The `mfa_token` cookie is short-lived and a previous account's session
+  cookies are cleared before the challenge is returned.
+- Google is never auto-linked by matching email. An existing email/password account
+  receives `LINK_REQUIRED` and must sign in with the password, then link Google
+  from `/account/security`. The Google email must match the account email.
+- New Google official/admin applicants are created with `PENDING_APPROVAL`, a
+  verified email, a linked `UserIdentity`, and no password; the API returns
+  `ACCOUNT_PENDING` and records `GOOGLE_REGISTERED`. New Google institution signups
+  return `INSTITUTION_REQUIRED` and are not created.
+- Google can be unlinked only when the account has a password; otherwise the API
+  returns `409 LAST_LOGIN_METHOD`. Google-only users can set a password first
+  through the Forgot password flow. Unlinking deletes the `UserIdentity` row and
+  does not remove the active session.
+- If Google changes the email on an existing linked identity, `provider_email` is
+  refreshed and `GOOGLE_EMAIL_UPDATED` is audited.
+
+### Endpoints
+| Method & path | Auth | Purpose |
+|---|---|---|
+| `POST /api/v1/auth/google` | public + CSRF | `{id_token, portal}` → session cookies or MFA challenge |
+| `POST /api/v1/auth/google/link` | session + CSRF | `{id_token}` → link Google to the signed-in account |
+| `GET /api/v1/auth/identities` | session | `{google_linked, google_email, has_password, provider}` |
+| `DELETE /api/v1/auth/google/link` | session + CSRF | Unlink Google; `409 LAST_LOGIN_METHOD` when no password exists |
+| `POST /api/v1/auth/google/unlink` | session + CSRF | Compatibility alias for the unlink action |
+
+All successful state changes are audited in the same transaction
+(`GOOGLE_REGISTERED`, `GOOGLE_LINKED`, `GOOGLE_UNLINKED`, `GOOGLE_EMAIL_UPDATED`,
+`LOGIN_SUCCESS`); blocked and failed Google attempts write `LOGIN_FAILURE` or
+`LOGIN_BLOCKED_BY_ACCOUNT_STATUS`. The `/account/security` page is available to all
+three roles and is linked from the top bar and sidebar.

@@ -1,43 +1,78 @@
 """LangGraph assembly for the Institutional AI Assistant.
 
 Assembles all agents into a StateGraph with conditional routing.
-Uses a PostgreSQL-backed LangGraph checkpointer for persistent
-conversation state across turns and restarts.
+
+Legacy flow (autonomy flag off, default):
+safety_validation -> context_loader -> supervisor -> intent_planning ->
+tool_discovery -> retrieval_context -> tool_execution -> memory_conversation -> END
+(plus optional shadow_planner storing a proposal without executing it)
+
+Autonomous bounded flow (``institution_agent_autonomy_enabled=true``):
+safety_validation -> context_loader -> supervisor -> autonomous_planner ->
+tool_discovery -> retrieval_context -> tool_execution -> verifier ->
+(replanner -> tool_discovery ... | memory_conversation) -> END
+
+Confirmation-resumed autonomous runs skip directly from safety_validation to
+tool_execution using the saved plan/state; the planner is never re-run.
 """
 
 from __future__ import annotations
 
-import asyncio
 import logging
-from contextlib import AsyncExitStack
 from typing import Any
 
-from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, StateGraph
 
-from app.agents.shared.checkpointer import postgres_connection_string
 from app.core.config import get_settings
 from app.services.institution_agent.state import InstitutionAssistantState
 from app.services.institution_agent.safety_validation import safety_validation_agent
+from app.services.institution_agent.context_loader import context_loader_agent
 from app.services.institution_agent.supervisor import supervisor_agent
 from app.services.institution_agent.intent_planning import intent_planning_agent
+from app.services.institution_agent.planner import (
+    autonomous_planner_agent,
+    shadow_planner_agent,
+)
 from app.services.institution_agent.tool_discovery import tool_discovery_agent
 from app.services.institution_agent.retrieval_context import retrieval_context_agent
 from app.services.institution_agent.tool_execution import tool_execution_agent
+from app.services.institution_agent.verification import verifier_agent
+from app.services.institution_agent.replanner import replanner_agent
 from app.services.institution_agent.memory_conversation import memory_conversation_agent
+from app.services.institution_agent.runtime import (
+    bind_institution_runtime,
+    reset_institution_runtime,
+)
 
 logger = logging.getLogger(__name__)
 
-_pg_setup_done: set[str] = set()
-_pg_setup_lock = asyncio.Lock()
+
+def _is_autonomy_enabled(state: InstitutionAssistantState) -> bool:
+    value = state.get('autonomy_enabled')
+    if value is None:
+        return bool(get_settings().institution_agent_autonomy_enabled)
+    return bool(value)
+
+
+def _is_shadow_enabled(state: InstitutionAssistantState) -> bool:
+    value = state.get('shadow_mode')
+    if value is None:
+        return bool(get_settings().institution_agent_shadow_mode)
+    return bool(value)
 
 
 def _route_after_safety(state: InstitutionAssistantState) -> str:
     """Route after safety validation."""
+    if state.get('resume_from_confirmation'):
+        return 'tool_execution'
     if state.get('errors'):
         injection_errors = [e for e in state['errors'] if 'injection' in e.lower()]
         if injection_errors:
             return 'end'
+    return 'context_loader'
+
+
+def _route_after_context(state: InstitutionAssistantState) -> str:
     return 'supervisor'
 
 
@@ -46,6 +81,8 @@ def _route_after_supervisor(state: InstitutionAssistantState) -> str:
     plan = state.get('execution_plan', {})
     if plan.get('type') == 'simple_query':
         return 'memory_conversation'
+    if _is_autonomy_enabled(state):
+        return 'autonomous_planner'
     return 'intent_planning'
 
 
@@ -55,7 +92,26 @@ def _route_after_intent(state: InstitutionAssistantState) -> str:
     if missing:
         return 'memory_conversation'  # Ask clarification
     plan = state.get('execution_plan', {})
-    if plan.get('requires_tools') or state.get('selected_tools'):
+    if plan.get('requires_tools') or plan.get('requires_rag') or state.get('selected_tools'):
+        if _is_shadow_enabled(state) and not _is_autonomy_enabled(state):
+            return 'shadow_planner'
+        return 'tool_discovery'
+    return 'memory_conversation'
+
+
+def _route_after_shadow(state: InstitutionAssistantState) -> str:
+    plan = state.get('execution_plan', {})
+    if plan.get('requires_tools') or plan.get('requires_rag') or state.get('selected_tools'):
+        return 'tool_discovery'
+    return 'memory_conversation'
+
+
+def _route_after_planner(state: InstitutionAssistantState) -> str:
+    plan = state.get('execution_plan', {})
+    steps = state.get('agent_plan') or []
+    if not steps and not state.get('selected_tools'):
+        return 'memory_conversation'
+    if plan.get('requires_tools') or plan.get('requires_rag') or state.get('selected_tools'):
         return 'tool_discovery'
     return 'memory_conversation'
 
@@ -63,15 +119,31 @@ def _route_after_intent(state: InstitutionAssistantState) -> str:
 def _route_after_discovery(state: InstitutionAssistantState) -> str:
     """Route after tool discovery."""
     selected = state.get('selected_tools', [])
-    if not selected:
-        return 'retrieval_context'  # No tools, just retrieve context
-    return 'retrieval_context'  # Always retrieve context first
+    plan = state.get('execution_plan', {})
+    if not selected and not plan.get('requires_rag'):
+        if _is_autonomy_enabled(state):
+            return 'memory_conversation'
+        return 'memory_conversation'  # No tools and no RAG needed
+    return 'retrieval_context'
+
+
+def _has_pending_tool_steps(state: InstitutionAssistantState) -> bool:
+    return any(
+        isinstance(step, dict)
+        and step.get('action') == 'tool'
+        and step.get('status') in {'pending', 'running', 'awaiting_confirmation'}
+        for step in (state.get('agent_plan') or [])
+    )
 
 
 def _route_after_retrieval(state: InstitutionAssistantState) -> str:
     """Route after retrieval."""
     plan = state.get('execution_plan', {})
     selected_tools = state.get('selected_tools', [])
+    if _is_autonomy_enabled(state) or state.get('agent_plan'):
+        if _has_pending_tool_steps(state):
+            return 'tool_execution'
+        return 'verifier'
     if plan.get('requires_tools') or selected_tools:
         return 'tool_execution'
     return 'memory_conversation'  # Skip execution, go to response
@@ -79,12 +151,30 @@ def _route_after_retrieval(state: InstitutionAssistantState) -> str:
 
 def _route_after_execution(state: InstitutionAssistantState) -> str:
     """Route after tool execution."""
+    if _is_autonomy_enabled(state) or state.get('agent_plan'):
+        return 'verifier'
     status = state.get('execution_status', '')
     if status == 'awaiting_confirmation':
         return 'memory_conversation'  # Ask for confirmation
     if status == 'partial_failure':
         return 'memory_conversation'  # Report partial results
     return 'memory_conversation'  # Generate response
+
+
+def _route_after_verifier(state: InstitutionAssistantState) -> str:
+    decision = state.get('replan_decision')
+    if not decision:
+        verification = state.get('verification') or {}
+        decision = verification.get('decision') if isinstance(verification, dict) else None
+    if decision == 'replan':
+        return 'replanner'
+    return 'memory_conversation'
+
+
+def _route_after_replanner(state: InstitutionAssistantState) -> str:
+    if state.get('replan_applied') and state.get('replan_decision') == 'replan':
+        return 'tool_discovery'
+    return 'memory_conversation'
 
 
 def _route_after_memory(state: InstitutionAssistantState) -> str:
@@ -97,85 +187,138 @@ def _route_after_memory(state: InstitutionAssistantState) -> str:
 def build_institution_assistant_graph():
     """Build the Institutional AI Assistant LangGraph.
 
-    Graph flow:
-    START -> safety_validation -> supervisor -> intent_planning ->
-             tool_discovery -> retrieval_context -> tool_execution ->
-             memory_conversation -> END
-
-    Conditional edges handle:
-    - Simple queries (skip tools)
-    - Missing information (ask clarification)
-    - Confirmation required (pause for user)
-    - Tool failures (report partial results)
+    Both the legacy single-tool pipeline and the bounded autonomous pipeline
+    are assembled from the same agents; conditional edges select the active
+    path based on state/settings flags. Confirmation-resumed runs jump from
+    safety validation directly to tool execution with the saved plan.
     """
     graph = StateGraph(InstitutionAssistantState)
 
     # Register all agent nodes
     graph.add_node('safety_validation', safety_validation_agent)
+    graph.add_node('context_loader', context_loader_agent)
     graph.add_node('supervisor', supervisor_agent)
     graph.add_node('intent_planning', intent_planning_agent)
+    graph.add_node('shadow_planner', shadow_planner_agent)
+    graph.add_node('autonomous_planner', autonomous_planner_agent)
     graph.add_node('tool_discovery', tool_discovery_agent)
     graph.add_node('retrieval_context', retrieval_context_agent)
     graph.add_node('tool_execution', tool_execution_agent)
+    graph.add_node('verifier', verifier_agent)
+    graph.add_node('replanner', replanner_agent)
     graph.add_node('memory_conversation', memory_conversation_agent)
 
     # Entry point
     graph.set_entry_point('safety_validation')
 
-    # Safety -> Supervisor or End
+    # Safety -> (resume execution) / context_loader / End
     graph.add_conditional_edges(
         'safety_validation',
         _route_after_safety,
         {
-            'supervisor': 'supervisor',
+            'tool_execution': 'tool_execution',
+            'context_loader': 'context_loader',
             'end': END,
         },
     )
 
-    # Supervisor -> Intent or Memory (simple query)
+    # Context -> Supervisor
+    graph.add_conditional_edges(
+        'context_loader',
+        _route_after_context,
+        {
+            'supervisor': 'supervisor',
+        },
+    )
+
+    # Supervisor -> Planner (legacy or autonomous) or Memory (simple query)
     graph.add_conditional_edges(
         'supervisor',
         _route_after_supervisor,
         {
             'intent_planning': 'intent_planning',
+            'autonomous_planner': 'autonomous_planner',
             'memory_conversation': 'memory_conversation',
         },
     )
 
-    # Intent -> Tool Discovery or Memory (missing info)
+    # Legacy intent planning -> shadow planner / tool discovery / memory
     graph.add_conditional_edges(
         'intent_planning',
         _route_after_intent,
+        {
+            'shadow_planner': 'shadow_planner',
+            'tool_discovery': 'tool_discovery',
+            'memory_conversation': 'memory_conversation',
+        },
+    )
+
+    graph.add_conditional_edges(
+        'shadow_planner',
+        _route_after_shadow,
         {
             'tool_discovery': 'tool_discovery',
             'memory_conversation': 'memory_conversation',
         },
     )
 
-    # Tool Discovery -> Retrieval
+    # Autonomous planner -> tool discovery / memory
+    graph.add_conditional_edges(
+        'autonomous_planner',
+        _route_after_planner,
+        {
+            'tool_discovery': 'tool_discovery',
+            'memory_conversation': 'memory_conversation',
+        },
+    )
+
+    # Tool Discovery -> Retrieval (or Memory when nothing to do)
     graph.add_conditional_edges(
         'tool_discovery',
         _route_after_discovery,
         {
             'retrieval_context': 'retrieval_context',
+            'memory_conversation': 'memory_conversation',
         },
     )
 
-    # Retrieval -> Tool Execution or Memory
+    # Retrieval -> Tool Execution or Verifier or Memory
     graph.add_conditional_edges(
         'retrieval_context',
         _route_after_retrieval,
         {
             'tool_execution': 'tool_execution',
+            'verifier': 'verifier',
             'memory_conversation': 'memory_conversation',
         },
     )
 
-    # Tool Execution -> Memory
+    # Tool Execution -> Verifier (autonomous) or Memory (legacy)
     graph.add_conditional_edges(
         'tool_execution',
         _route_after_execution,
         {
+            'verifier': 'verifier',
+            'memory_conversation': 'memory_conversation',
+        },
+    )
+
+    # Verifier -> Replanner or Memory
+    graph.add_conditional_edges(
+        'verifier',
+        _route_after_verifier,
+        {
+            'replanner': 'replanner',
+            'memory_conversation': 'memory_conversation',
+        },
+    )
+
+    # Replanner -> Tool Discovery (corrective loop) or Memory
+    graph.add_conditional_edges(
+        'replanner',
+        _route_after_replanner,
+        {
+            'tool_discovery': 'tool_discovery',
             'memory_conversation': 'memory_conversation',
         },
     )
@@ -192,30 +335,6 @@ def build_institution_assistant_graph():
     return graph
 
 
-async def _get_postgres_checkpointer(database_url: str):
-    """Create and setup a PostgreSQL LangGraph checkpointer, falling back
-    to MemorySaver if PostgreSQL is unavailable."""
-    from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
-    async with AsyncExitStack() as stack:
-        checkpointer = None
-        try:
-            checkpointer = await stack.enter_async_context(
-                AsyncPostgresSaver.from_conn_string(database_url)
-            )
-            if database_url not in _pg_setup_done:
-                async with _pg_setup_lock:
-                    if database_url not in _pg_setup_done:
-                        await checkpointer.setup()
-                        _pg_setup_done.add(database_url)
-        except Exception as exc:
-            logger.warning(
-                'PostgreSQL LangGraph checkpointer unavailable (%s); continuing with in-memory checkpointer.',
-                type(exc).__name__,
-            )
-            checkpointer = MemorySaver()
-        return checkpointer
-
-
 async def run_institution_assistant_graph(
     state: InstitutionAssistantState,
     *,
@@ -226,9 +345,13 @@ async def run_institution_assistant_graph(
 
     Returns the final state after graph execution.
 
-    Uses a persistent PostgreSQL checkpointer by default so conversation
-    and execution state survives restarts. Falls back to MemorySaver if
-    PostgreSQL is unavailable.
+    Conversation persistence is handled by the separate conversation service
+    (institution_conversation.py). No LangGraph checkpointer is used by default,
+    which avoids database connection issues with the Neon pooler URL.
+
+    Runtime-only objects (actor_user, SQLAlchemy session, request metadata) are
+    bound through contextvars instead of graph state so they survive LangGraph's
+    state-schema filtering and never need to be serialized by a checkpointer.
     """
     graph = build_institution_assistant_graph()
 
@@ -236,12 +359,18 @@ async def run_institution_assistant_graph(
     if thread_id:
         config['configurable'] = {'thread_id': thread_id}
 
-    if checkpointer is not None:
-        app = graph.compile(checkpointer=checkpointer)
-    else:
-        # Use PostgreSQL checkpointer by default
-        database_url = postgres_connection_string(get_settings().database_url)
-        cp = await _get_postgres_checkpointer(database_url)
-        app = graph.compile(checkpointer=cp)
+    graph_input = {
+        key: value for key, value in state.items()
+        if not isinstance(key, str) or not key.startswith('_')
+    }
 
-    return await app.ainvoke(state, config=config)
+    tokens = bind_institution_runtime(state)
+    try:
+        if checkpointer is not None:
+            app = graph.compile(checkpointer=checkpointer)
+        else:
+            app = graph.compile()
+
+        return await app.ainvoke(graph_input, config=config)
+    finally:
+        reset_institution_runtime(tokens)

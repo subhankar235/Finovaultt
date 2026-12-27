@@ -7,8 +7,12 @@ content and tenant metadata are retained. Work is committed in bounded batches.
 """
 
 import asyncio
+from pathlib import Path
+import sys
 
 from sqlalchemy import select
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.core.config import get_settings
 from app.core.database import SessionLocal

@@ -12,6 +12,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.institution_tools.dispatcher import register_tool_handler, DispatchResult
+from app.services.institution_tools.lookup import scoped_fdr_lookup
 from app.services.institution_tools.registry import get_tool_metadata
 
 
@@ -171,24 +172,15 @@ async def handle_get_fdr_timeline(
     fdr_ref = arguments.get('fdr_ref', '')
     institution_id = actor_user.institution_id
 
-    # Find the FDR
-    norm = fdr_ref.replace('-', '').replace('_', '').strip().casefold()
-    candidates = list((await session.scalars(
-        select(FDR).where(
-            FDR.institution_id == institution_id,
-            FDR.fdr_number.ilike(f"%{fdr_ref.strip()}%")
-        ).limit(10)
-    )).all())
-
-    if not candidates:
+    # Find the FDR using an exact normalized, institution-scoped match.
+    fdr = await scoped_fdr_lookup(session, institution_id, fdr_ref)
+    if not fdr:
         return DispatchResult(
             success=False,
             tool_name='get_fdr_timeline',
             status='not_found',
-            error=f'FDR "{fdr_ref}" not found.',
+            error=f'FDR "{fdr_ref}" not found or not accessible.',
         )
-
-    fdr = candidates[0]
     wf = await session.scalar(
         select(WorkflowInstance).where(WorkflowInstance.fdr_id == fdr.id)
         .order_by(WorkflowInstance.execution_version.desc()).limit(1)
@@ -236,23 +228,14 @@ async def handle_get_fdr_document_summary(
     fdr_ref = arguments.get('fdr_ref', '')
     institution_id = actor_user.institution_id
 
-    norm = fdr_ref.replace('-', '').replace('_', '').strip().casefold()
-    candidates = list((await session.scalars(
-        select(FDR).where(
-            FDR.institution_id == institution_id,
-            FDR.fdr_number.ilike(f"%{fdr_ref.strip()}%")
-        ).limit(10)
-    )).all())
-
-    if not candidates:
+    fdr = await scoped_fdr_lookup(session, institution_id, fdr_ref)
+    if not fdr:
         return DispatchResult(
             success=False,
             tool_name='get_fdr_document_summary',
             status='not_found',
-            error=f'FDR "{fdr_ref}" not found.',
+            error=f'FDR "{fdr_ref}" not found or not accessible.',
         )
-
-    fdr = candidates[0]
     docs = list((await session.scalars(
         select(Document).where(Document.fdr_id == fdr.id).order_by(Document.version_no.desc())
     )).all())
@@ -317,23 +300,14 @@ async def handle_get_correction_request(
     fdr_ref = arguments.get('fdr_ref', '')
     institution_id = actor_user.institution_id
 
-    norm = fdr_ref.replace('-', '').replace('_', '').strip().casefold()
-    candidates = list((await session.scalars(
-        select(FDR).where(
-            FDR.institution_id == institution_id,
-            FDR.fdr_number.ilike(f"%{fdr_ref.strip()}%")
-        ).limit(10)
-    )).all())
-
-    if not candidates:
+    fdr = await scoped_fdr_lookup(session, institution_id, fdr_ref)
+    if not fdr:
         return DispatchResult(
             success=False,
             tool_name='get_correction_request',
             status='not_found',
-            error=f'FDR "{fdr_ref}" not found.',
+            error=f'FDR "{fdr_ref}" not found or not accessible.',
         )
-
-    fdr = candidates[0]
     corr = await session.scalar(
         select(CorrectionRequest).where(CorrectionRequest.fdr_id == fdr.id)
         .order_by(CorrectionRequest.id.desc()).limit(1)
@@ -408,11 +382,11 @@ async def handle_get_institution_action_summary(
 
     # Group by lifecycle state
     state_counts = {}
-    rows = list((await session.scalars(
+    rows = (await session.execute(
         select(FDR.lifecycle_state, func.count(FDR.id))
         .where(FDR.institution_id == institution_id)
         .group_by(FDR.lifecycle_state)
-    )).all())
+    )).all()
     for state, count in rows:
         state_counts[state or 'unknown'] = count
 
@@ -439,21 +413,24 @@ async def handle_get_case_exceptions(
     ip: str,
     user_agent: str,
 ) -> DispatchResult:
-    from app.models.workflow import ExceptionItem
+    from app.models.workflow import ExceptionItem, WorkflowInstance
     from app.models.fdr import FDR
     from sqlalchemy import select
 
     institution_id = actor_user.institution_id
-    rows = list((await session.scalars(
-        select(ExceptionItem).join(FDR, FDR.id == ExceptionItem.fdr_id)
+    rows = (await session.execute(
+        select(ExceptionItem, FDR.fdr_number)
+        .join(WorkflowInstance, WorkflowInstance.id == ExceptionItem.workflow_instance_id)
+        .join(FDR, FDR.id == WorkflowInstance.fdr_id)
         .where(FDR.institution_id == institution_id)
         .order_by(ExceptionItem.created_at.desc()).limit(50)
-    )).all())
+    )).all()
 
     exceptions = []
-    for e in rows:
+    for e, fdr_number in rows:
         exceptions.append({
             'id': e.id,
+            'fdr_number': fdr_number,
             'reason_code': e.reason_code,
             'priority': e.priority,
             'status': e.status,
@@ -481,35 +458,27 @@ async def handle_get_fdr_risk_summary(
 ) -> DispatchResult:
     from app.models.discrepancy import Discrepancy
     from app.models.fdr import FDR
-    from sqlalchemy import select
+    from sqlalchemy import func, select
 
     fdr_ref = arguments.get('fdr_ref', '')
     institution_id = actor_user.institution_id
 
-    norm = fdr_ref.replace('-', '').replace('_', '').strip().casefold()
-    candidates = list((await session.scalars(
-        select(FDR).where(
-            FDR.institution_id == institution_id,
-            FDR.fdr_number.ilike(f"%{fdr_ref.strip()}%")
-        ).limit(10)
-    )).all())
-
-    if not candidates:
+    fdr = await scoped_fdr_lookup(session, institution_id, fdr_ref)
+    if not fdr:
         return DispatchResult(
             success=False,
             tool_name='get_fdr_risk_summary',
             status='not_found',
-            error=f'FDR "{fdr_ref}" not found.',
+            error=f'FDR "{fdr_ref}" not found or not accessible.',
         )
 
-    fdr = candidates[0]
     disc_count = await session.scalar(
-        select(func_count := __import__('sqlalchemy').func.count(Discrepancy.id))
+        select(func.count(Discrepancy.id))
         .where(Discrepancy.fdr_id == fdr.id)
     )
 
     high_severity = await session.scalar(
-        select(__import__('sqlalchemy').func.count(Discrepancy.id))
+        select(func.count(Discrepancy.id))
         .where(Discrepancy.fdr_id == fdr.id)
         .where(Discrepancy.severity == 'high')
     )
@@ -548,23 +517,14 @@ async def handle_get_fdr_trust_summary(
     fdr_ref = arguments.get('fdr_ref', '')
     institution_id = actor_user.institution_id
 
-    norm = fdr_ref.replace('-', '').replace('_', '').strip().casefold()
-    candidates = list((await session.scalars(
-        select(FDR).where(
-            FDR.institution_id == institution_id,
-            FDR.fdr_number.ilike(f"%{fdr_ref.strip()}%")
-        ).limit(10)
-    )).all())
-
-    if not candidates:
+    fdr = await scoped_fdr_lookup(session, institution_id, fdr_ref)
+    if not fdr:
         return DispatchResult(
             success=False,
             tool_name='get_fdr_trust_summary',
             status='not_found',
-            error=f'FDR "{fdr_ref}" not found.',
+            error=f'FDR "{fdr_ref}" not found or not accessible.',
         )
-
-    fdr = candidates[0]
     return DispatchResult(
         success=True,
         tool_name='get_fdr_trust_summary',
@@ -593,13 +553,14 @@ async def handle_get_maturity_forecast(
     user_agent: str,
 ) -> DispatchResult:
     from app.models.fdr import FDR
-    from datetime import date, timedelta
+    from app.core.clock import business_today
+    from datetime import timedelta
     from sqlalchemy import select
 
     institution_id = actor_user.institution_id
     days_ahead = min(arguments.get('days_ahead', 90), 365)
 
-    today = date.today()
+    today = business_today()
     soon = today + timedelta(days=days_ahead)
 
     rows = list((await session.scalars(
@@ -619,7 +580,7 @@ async def handle_get_maturity_forecast(
             'days_remaining': days_left,
             'amount': float(f.amount) if f.amount else None,
             'bank_name': f.bank_name,
-            'lifecycle_state': fdr.lifecycle_state if hasattr(f, 'lifecycle_state') else f.status,
+            'lifecycle_state': f.lifecycle_state or f.status,
         })
 
     return DispatchResult(
@@ -714,6 +675,22 @@ async def handle_get_release_requirements(
     )
 
 
+async def _policy_semantic_search(session, **kwargs) -> tuple[list[dict], str | None]:
+    """Run policy semantic search, turning configuration/runtime errors into an
+    honest unavailable signal instead of crashing the request."""
+    import logging
+
+    from app.services.rag_service import semantic_search
+
+    try:
+        results = await semantic_search(session, **kwargs)
+        return list(results or []), None
+    except Exception as exc:
+        logging.getLogger(__name__).warning(
+            'Policy RAG search unavailable: %s', type(exc).__name__,
+        )
+        return [], 'RAG policy retrieval is currently unavailable.'
+
 # --- Tool 17: get_policy_document ---
 
 async def handle_get_policy_document(
@@ -723,16 +700,23 @@ async def handle_get_policy_document(
     ip: str,
     user_agent: str,
 ) -> DispatchResult:
-    from app.services.rag_service import semantic_search
-
     policy_ref = arguments.get('policy_ref', '')
-    results = await semantic_search(
+    results, retrieval_error = await _policy_semantic_search(
         session,
         query_text=policy_ref,
         document_type='policy',
         source_type='policy',
         top_k=5,
     )
+
+    if retrieval_error:
+        return DispatchResult(
+            success=False,
+            tool_name='get_policy_document',
+            status='unavailable',
+            error=retrieval_error,
+            data={'found': False, 'policy_ref': policy_ref},
+        )
 
     return DispatchResult(
         success=len(results) > 0,
@@ -756,17 +740,24 @@ async def handle_get_policy_clause(
     ip: str,
     user_agent: str,
 ) -> DispatchResult:
-    from app.services.rag_service import semantic_search
-
     policy_ref = arguments.get('policy_ref', '')
     clause_id = arguments.get('clause_id', '')
-    results = await semantic_search(
+    results, retrieval_error = await _policy_semantic_search(
         session,
         query_text=f'{policy_ref} {clause_id}',
         document_type='policy',
         source_type='policy',
         top_k=5,
     )
+
+    if retrieval_error:
+        return DispatchResult(
+            success=False,
+            tool_name='get_policy_clause',
+            status='unavailable',
+            error=retrieval_error,
+            data={'found': False, 'policy_ref': policy_ref, 'clause_id': clause_id},
+        )
 
     return DispatchResult(
         success=len(results) > 0,
@@ -791,9 +782,7 @@ async def handle_get_submission_requirements(
     ip: str,
     user_agent: str,
 ) -> DispatchResult:
-    from app.services.rag_service import semantic_search
-
-    results = await semantic_search(
+    results, retrieval_error = await _policy_semantic_search(
         session,
         query_text='submission requirements FDR documents',
         document_type='policy',
@@ -801,19 +790,33 @@ async def handle_get_submission_requirements(
         top_k=5,
     )
 
+    if results:
+        return DispatchResult(
+            success=True,
+            tool_name='get_submission_requirements',
+            status='completed',
+            data={
+                'retrieval_status': 'rag',
+                'requirements': [r['content'] for r in results],
+            },
+            source_references=[{'type': 'policy', 'reference': r.get('source_reference', '')} for r in results],
+        )
+
     return DispatchResult(
-        success=len(results) > 0,
+        success=True,
         tool_name='get_submission_requirements',
-        status='completed' if results else 'completed',
+        status='completed',
         data={
-            'requirements': [r['content'] for r in results] if results else [
+            'retrieval_status': 'deterministic_fallback',
+            'retrieval_note': retrieval_error or 'No policy documents are indexed yet.',
+            'requirements': [
                 'FDR scan issued by a scheduled commercial bank',
                 'Joint lien in favor of Regional Officer, AICTE',
                 'Amount matching minimum prescribed corpus',
                 'Bank verification certificate',
             ],
         },
-        source_references=[{'type': 'policy', 'reference': r.get('source_reference', '')} for r in results],
+        source_references=[],
     )
 
 

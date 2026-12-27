@@ -76,7 +76,7 @@ flowchart LR
 ```
 
 - **Sessions** live in PostgreSQL (rotating refresh tokens). Redis is *not* the auth session store.
-- **Structured FDR data** is retrieved with SQL. Vector/RAG search is not used.
+- **Structured FDR case data** is retrieved with SQL. Vector/RAG search is used only for policy/document evidence in the Institutional AI Assistant, always scoped by tenant.
 
 ## Quick start (Docker Compose)
 
@@ -97,6 +97,18 @@ docker compose exec backend python -m scripts.demo_flow   # optional automated e
 ```
 
 > Use **one host consistently** (`localhost` *or* `127.0.0.1`, never both) so cookies stay in the same scope.
+
+For a direct Windows backend using the Compose PostgreSQL host port, set the
+ignored `backend/.env` value explicitly (replace every placeholder):
+
+```dotenv
+DATABASE_URL=postgresql+asyncpg://YOUR_DB_USER:YOUR_DB_PASSWORD@127.0.0.1:5434/fdrshield
+```
+
+Run `python scripts/check_database.py` from `backend` before starting Uvicorn.
+It reports DNS, TCP, direct asyncpg and SQLAlchemy checks without printing the
+connection string or password. Production PostgreSQL URLs should use the
+provider's real hostname and SSL settings, such as `?ssl=require`.
 
 ## Service URLs
 
@@ -209,6 +221,213 @@ COMMAND_LLM_OPENROUTER_API_KEY=<your OpenRouter key>
 Provider URLs and default models are listed in `backend/.env.example`; override model names if provider availability changes. Put keys only in backend environment secrets. Ollama settings are OCR-only and are not read by the Command Center.
 
 Conversations are persisted per user; follow-up context is bounded and used only for reference resolution, while case facts are always re-read through scoped tools. Run `python -m alembic upgrade head` on existing deployments to add the conversation identifier column.
+
+## Institutional AI Assistant (bounded autonomy)
+
+The Institutional AI Assistant is the role-scoped conversational pipeline behind
+`/api/v1/institution/assistant/messages`. It is separate from the AICTE Command
+Center: it uses only `INSTITUTION_*` LLM credentials, its own role-filtered tool
+registry and central dispatcher, tenant-scoped RAG, and persisted run state.
+The LLM **proposes** plans; the server **validates, executes, verifies, and
+audits** them.
+
+The default configuration keeps the legacy single-tool pipeline active
+(`INSTITUTION_AGENT_AUTONOMY_ENABLED=false`). Setting it to `true` enables the
+bounded autonomous planner/verifier/replanner loop. `INSTITUTION_AGENT_SHADOW_MODE=true`
+while autonomy is off computes and stores the proposed plan without executing
+it, while the legacy pipeline still answers the request.
+
+### Architecture
+
+```mermaid
+flowchart LR
+  subgraph Client["Client"]
+    UI["Institution / Official UI"]
+  end
+  subgraph API["FastAPI: authentication, RBAC, rate limit"]
+    MSG["POST /institution/assistant/messages"]
+    GETRUN["GET /institution/assistant/runs/{run_id}"]
+    CANCEL["POST /institution/assistant/runs/{run_id}/cancel"]
+  end
+  subgraph Assistant["Institution Assistant Service"]
+    SVC["Assistant orchestrator<br/>run create / resume / finalize"]
+    GRAPH["LangGraph StateGraph<br/>safety -> context -> supervisor -> ..."]
+  end
+  subgraph Pipeline["Bounded agent pipeline"]
+    CTX["Context loader + memory"]
+    LEGACY["Legacy intent planning<br/>single-tool / explicit RAG"]
+    PLAN["Autonomous planner"]
+    DISC["Tool discovery<br/>registry + RBAC filter"]
+    RAG["Tenant-scoped RAG<br/>rerank + citations"]
+    EXEC["Tool execution engine<br/>dependencies, retries, loop guard"]
+    VER["Verifier + critic"]
+    REPLAN["Bounded replanner"]
+  end
+  subgraph Security["Execution, persistence and audit"]
+    DISP["Central dispatcher<br/>RBAC / tenant / schema / confirmation / idempotency"]
+    TOOLS["Registered tools"]
+    PG[("PostgreSQL<br/>institution_agent_runs<br/>institution_agent_steps<br/>conversations + pending actions")]
+    AUDIT[("Append-only audit_logs")]
+  end
+  subgraph External["Institutional-only providers"]
+    LLM["INSTITUTION_* LLM<br/>sanitized prompts"]
+    VEC["pgvector policy/document chunks"]
+  end
+
+  UI --> MSG
+  UI --> GETRUN
+  UI --> CANCEL
+  MSG --> SVC
+  GETRUN --> SVC
+  CANCEL --> SVC
+  SVC --> GRAPH
+  GRAPH --> CTX
+  GRAPH --> LEGACY
+  GRAPH --> PLAN
+  PLAN --> DISC
+  LEGACY --> DISC
+  DISC --> RAG
+  DISC --> EXEC
+  RAG --> EXEC
+  EXEC --> VER
+  VER -->|replan| REPLAN
+  REPLAN --> DISC
+  VER -->|finish / fail / ask_user| CTX
+  EXEC --> DISP
+  DISP --> TOOLS
+  RAG --> VEC
+  PLAN --> LLM
+  VER --> LLM
+  REPLAN --> LLM
+  SVC --> PG
+  DISP --> AUDIT
+  SVC --> AUDIT
+```
+
+### Execution flow
+
+```mermaid
+flowchart TB
+  START([User message or confirmation resume]) --> SAFE[safety_validation]
+  SAFE -->|resume_from_confirmation| EXEC[tool_execution<br/>exact saved run, no planner]
+  SAFE -->|injection detected| END1([END])
+  SAFE -->|normal| CTX[context_loader]
+  CTX --> SUP[supervisor]
+  SUP -->|simple_query| MEM[memory_conversation]
+  SUP -->|autonomy disabled, default| INT[intent_planning]
+  SUP -->|autonomy enabled| AP[autonomous_planner]
+  INT -->|missing information| MEM
+  INT -.->|shadow mode and tools/RAG needed| SH[shadow_planner<br/>store proposed plan only]
+  SH -.-> DISC[tool_discovery]
+  INT -->|tools or RAG needed| DISC
+  INT -->|no tools| MEM
+  AP --> DISC
+  DISC --> RET[retrieval_context<br/>bounded rag_retrieve steps]
+  RET -->|autonomous, tool steps pending| EXEC
+  RET -->|autonomous, RAG only| VER[verifier]
+  RET -->|legacy, tools selected| EXEC
+  RET -->|legacy, no tools| MEM
+  EXEC -->|autonomous| VER
+  EXEC -->|legacy| MEM
+  VER -->|replan, budget remains| REP[replanner]
+  REP -->|new corrective steps| DISC
+  VER -->|finish, fail or ask_user| MEM
+  MEM --> END2([END])
+```
+
+### Confirmation pause and exact resume
+
+State-changing tools are never executed without explicit human confirmation.
+When an autonomous plan reaches one, the run pauses with its sanitized snapshot,
+completed step results, remaining plan, and budget usage persisted. Approval
+resumes the **exact saved run**; the planner is not re-invoked, the confirmation
+token is valid once, and completion of the remaining saved steps is verified
+and audited.
+
+```mermaid
+sequenceDiagram
+  participant U as Institution user
+  participant API as Assistant API
+  participant G as LangGraph / tool execution
+  participant D as Central dispatcher
+  participant DB as PostgreSQL
+  U->>API: State-changing request
+  API->>G: Start run (autonomous)
+  G->>G: Plan and validate every step
+  G->>D: Execute read-only steps, reach state-changing step
+  D-->>G: confirmation_required (pending action created)
+  G->>DB: Persist run awaiting_confirmation, sanitized state, steps, audit
+  API-->>U: requires_confirmation + run_id + plan_summary
+  U->>API: Approve with confirmation_token
+  API->>DB: Validate token owner, institution, status, expiry
+  API->>G: Resume saved run (no planner re-run)
+  G->>D: Execute approved step with _confirmation_id
+  D->>DB: Mark pending action consumed atomically
+  D-->>G: Tool result
+  G->>G: Execute remaining saved steps, then verifier
+  G->>DB: Persist final state, terminal status, audit
+  API-->>U: Reply, citations, run_status
+```
+
+### Bounded autonomy limits
+
+All limits come from server configuration (never from LLM output) and are
+enforced both at plan validation time and during execution:
+
+| Variable | Default | Enforcement |
+|---|---|---|
+| `INSTITUTION_AGENT_AUTONOMY_ENABLED` | `false` | Legacy pipeline remains active when false |
+| `INSTITUTION_AGENT_SHADOW_MODE` | `false` | With autonomy off, stores proposed plan without executing it |
+| `INSTITUTION_AGENT_MAX_STEPS` | `6` | Plan steps and executed steps per run |
+| `INSTITUTION_AGENT_MAX_TOOL_CALLS` | `8` | Dispatcher calls including retries per run |
+| `INSTITUTION_AGENT_MAX_REPLANS` | `3` | Verifier-triggered replans per run |
+| `INSTITUTION_AGENT_MAX_RAG_CALLS` | `2` | RAG retrieval calls per run |
+| `INSTITUTION_AGENT_MAX_LLM_CALLS` | `6` | Planner, critic, replanner, and final-reply LLM calls |
+| `INSTITUTION_AGENT_PER_TOOL_RETRIES` | `1` | Extra attempts per tool step for retryable failures |
+| `INSTITUTION_AGENT_RUN_TIMEOUT_SECONDS` | `90` | Wall-clock run timeout (60-120 seconds recommended) |
+
+Repeated `(tool_name, normalized_arguments, observation_state)` signatures are
+detected and stopped as loops; the replanner deduplicates repeated tools and
+RAG queries and preserves completed steps. Missing required arguments become an
+`ask_user` verification decision instead of an unsafe tool call.
+
+Institutional LLM settings (`INSTITUTION_AI_ENABLED`, `INSTITUTION_AI_PROVIDER`,
+`INSTITUTION_GROQ_*`, `INSTITUTION_GEMINI_*`) are documented in
+`backend/.env.example` and `.env.render.example`. Agent autonomy settings are
+listed above. The assistant never reads `COMMAND_LLM_*` credentials. Before
+every planner, critic, replanner, or final-reply call, confirmation tokens,
+internal confirmation ids, passwords, API keys, authorization headers, and
+other secrets are redacted from prompts and context; provider failure falls
+back to deterministic, grounded behavior.
+
+### Run API and persistence
+
+| Endpoint | Purpose |
+|---|---|
+| `POST /api/v1/institution/assistant/messages` | Send a message or approve/reject a confirmation. Response includes `run_id`, `run_status`, `plan_summary`, citations, and existing assistant fields. |
+| `GET /api/v1/institution/assistant/runs/{run_id}` | Inspect a run (plan, step statuses, counters, pending confirmation, verification, sanitized final answer). Owner or official/admin in the same institution only; others get 404. |
+| `POST /api/v1/institution/assistant/runs/{run_id}/cancel` | Cancel a non-terminal run; linked pending confirmation is rejected and can no longer execute. Terminal runs cannot be cancelled again. |
+
+Runs and ordered steps are stored in `institution_agent_runs` and
+`institution_agent_steps` (migration `0042_institution_agent_runs`). Pending
+state-changing confirmations continue to use
+`institution_tool_pending_actions`. Run snapshots redact tokens and secrets.
+Run lifecycle audit events are appended in the same transaction:
+`AGENT_RUN_STARTED`, `AGENT_PLAN_CREATED`, `AGENT_STEP_STARTED`,
+`AGENT_STEP_COMPLETED`, `AGENT_STEP_FAILED`, `AGENT_VERIFICATION_COMPLETED`,
+`AGENT_REPLAN_TRIGGERED`, `AGENT_RUN_COMPLETED`, `AGENT_RUN_FAILED`,
+`AGENT_RUN_CANCELLED`, alongside existing `TOOL_EXECUTED` and
+`TOOL_CONFIRMATION_REJECTED`.
+
+RAG is used only for explicit `rag_retrieve` steps (or legacy
+`requires_rag=true` requests), is always filtered by the actor's tenant scope,
+reranks retrieved chunks deterministically, records evidence and citations per
+step, and verifies citation/evidence coverage. A verifier-requested refined
+query is retried only within `INSTITUTION_AGENT_MAX_RAG_CALLS`; if no evidence
+is available and the retrieval budget is exhausted, the run fails rather than
+claiming unsupported policy facts.
+
+Apply migrations after deploying: `python -m alembic upgrade head`.
 
 ## OCR
 

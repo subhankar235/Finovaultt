@@ -63,7 +63,7 @@ def register_exception_handlers(app: FastAPI) -> None:
         app.add_exception_handler(error,handler)
 
     async def google_auth_error_handler(request, exc: GoogleAuthError):
-        return JSONResponse(status_code=401, content={'error': {
+        return JSONResponse(status_code=getattr(exc, 'status_code', 401), content={'error': {
             'code': exc.code,
             'message': str(exc),
             'details': exc.details,

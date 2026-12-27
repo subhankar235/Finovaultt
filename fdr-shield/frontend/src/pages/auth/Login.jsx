@@ -1,9 +1,10 @@
-import { useEffect, useState, useRef } from 'react';
+import { useState } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { Building2, ChartNoAxesColumnIncreasing, ClipboardCheck, Eye, EyeOff, FolderOpen, LockKeyhole, ScanLine, Settings2, Share2 } from 'lucide-react';
 import { login, googleLogin } from '../../api/auth.api';
 import { useAuthStore } from '../../store/authStore';
 import BrandWordmark from '../../components/layout/BrandWordmark';
+import GoogleIdentityButton from '../../components/auth/GoogleIdentityButton';
 
 const portalOptions = [
   { key: 'admin', title: 'Super Admin', description: 'Approve users and manage portal operations.', registration: '/super-admin/setup', action: 'First-time setup only', icon: Settings2, theme: 'border-[#D8E1EA] bg-[#EAF3FF]/75 text-[#12395A]' },
@@ -33,50 +34,10 @@ export default function Login() {
   const activePortal = selectedPortal || portalOptions.find(option => option.key === pendingPortal) || portalOptions[1];
   const [busy, setBusy] = useState(false);
   const [googleBusy, setGoogleBusy] = useState(false);
-  const [googleReady, setGoogleReady] = useState(false);
-  const gsiInitializedRef = useRef(false);
   const [error, setError] = useState(location.search.includes('expired=1') ? 'Your session expired. Please sign in again.' : '');
   const [showPassword, setShowPassword] = useState(false);
   const setUser = useAuthStore((s) => s.setUser);
   const googleClientId = import.meta.env.VITE_GOOGLE_CLIENT_ID;
-
-  // Initialize Google Identity Services once when the client ID is configured and the gsi script loads
-  useEffect(() => {
-    if (!googleClientId || gsiInitializedRef.current) return;
-
-    const checkGoogle = () => {
-      if (window.google && !gsiInitializedRef.current) {
-        window.google.accounts.id.initialize({
-          client_id: googleClientId,
-          callback: handleGoogleCredential,
-        });
-        gsiInitializedRef.current = true;
-        setGoogleReady(true);
-      } else if (!gsiInitializedRef.current) {
-        setTimeout(checkGoogle, 100);
-      }
-    };
-    checkGoogle();
-
-    return () => {
-      gsiInitializedRef.current = false;
-    };
-  }, [googleClientId]);
-
-  // Render the Google button once Google is ready and the div is mounted
-  useEffect(() => {
-    if (!googleReady || !window.google) return;
-    const el = document.getElementById('google-signin-button');
-    if (el) {
-      window.google.accounts.id.renderButton(el, {
-        theme: 'outline',
-        size: 'large',
-        width: 350,
-        logo_alignment: 'center',
-        text: 'signin_with',
-      });
-    }
-  }, [googleReady]);
 
   function handleGoogleCredential(response) {
     const idToken = response?.credential;
@@ -84,6 +45,7 @@ export default function Login() {
       setError('Google sign-in was cancelled.');
       return;
     }
+    if (googleBusy) return;
     setGoogleBusy(true);
     setError('');
     const portal = selectedPortal?.key || pendingPortal || activePortal.key;
@@ -108,16 +70,20 @@ export default function Login() {
       })
       .catch((err) => {
         const status = err.response?.status;
-        const code = err.response?.data?.error?.code;
-        const details = err.response?.data?.error?.details || {};
-        if (status === 429) setError('Too many attempts. Try again later.');
+        const apiError = err.response?.data?.error;
+        const code = apiError?.code;
+        const details = apiError?.details || {};
+        if (status === 429 || code === 'RATE_LIMITED') setError('Too many attempts. Try again later.');
         else if (code === 'LINK_REQUIRED') setError(`An account with email ${details.email || ''} already exists. Please sign in with your password first, then link your Google account from account settings.`);
         else if (code === 'ACCOUNT_PENDING') setError(`Your Google account (${details.email || ''}) has been registered and is awaiting administrator approval.`);
         else if (code === 'INSTITUTION_REQUIRED') setError('Institution accounts require institution details. Please register through the institution registration page first.');
         else if (code === 'GOOGLE_NOT_CONFIGURED') setError('Google sign-in is not configured on the server. Please use email/password login.');
-        else if (status === 401) setError(err.response.data.error.message || 'Google sign-in failed. Please try again.');
+        else if (code === 'WRONG_PORTAL') setError(apiError?.message || 'This account is not registered for the selected portal.');
+        else if (code === 'ACCOUNT_STATUS' || code === 'INSTITUTION_INACTIVE' || code === 'EMAIL_DOMAIN_NOT_ALLOWED') setError(apiError?.message || 'This account cannot sign in with Google right now.');
+        else if (['INVALID_TOKEN', 'TOKEN_EXPIRED', 'EMAIL_NOT_VERIFIED', 'INVALID_ISSUER', 'MISSING_CLAIMS', 'VERIFICATION_FAILED'].includes(code)) setError('Google sign-in could not be verified. Please try again.');
+        else if (status === 401) setError(apiError?.message || 'Google sign-in failed. Please try again.');
         else if (!err.response) setError('Cannot reach the login service. Check that the backend is running.');
-        else setError(err.response.data?.error?.message || 'Google sign-in is temporarily unavailable. Try again.');
+        else setError(apiError?.message || err.response.data?.error?.message || 'Google sign-in is temporarily unavailable. Try again.');
       })
       .finally(() => setGoogleBusy(false));
   }
@@ -195,10 +161,15 @@ export default function Login() {
 
         {error && <p role="alert" aria-live="polite" className="mt-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm leading-5 text-rose-900">{error}</p>}
 
-        {googleReady && (
+        {googleClientId && (
           <>
             <div className="mb-3 flex items-center gap-3"><span className="h-px flex-1 bg-[#D8E1EA]"/><h1 className="whitespace-nowrap text-sm font-semibold text-[#526173]">Or continue with Google</h1><span className="h-px flex-1 bg-[#D8E1EA]"/></div>
-            <div id="google-signin-button" className="mb-3" />
+            <GoogleIdentityButton
+              onCredential={handleGoogleCredential}
+              text="signin_with"
+              width={350}
+              className={`mb-3 ${googleBusy ? 'pointer-events-none opacity-60' : ''}`}
+            />
             <div className="mb-4 text-center text-xs text-[#64748B] leading-relaxed">
               Sign in with your verified Google account. The same role and approval rules apply — your account must be approved before you can access the portal.
             </div>

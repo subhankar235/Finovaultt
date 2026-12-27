@@ -40,6 +40,10 @@ async def memory_conversation_agent(state: InstitutionAssistantState) -> Institu
 
     conversation_history: list[dict[str, Any]] = []
 
+    from app.services.institution_agent.runtime import get_institution_runtime
+
+    _, runtime_session, _, _ = get_institution_runtime(state)
+
     try:
         # Load conversation history
         if conversation_id:
@@ -47,6 +51,7 @@ async def memory_conversation_agent(state: InstitutionAssistantState) -> Institu
                 user_id=int(user_id) if user_id else -1,
                 conversation_id=conversation_id,
                 limit=20,
+                session=runtime_session,
             )
             conversation_history = history
 
@@ -75,6 +80,13 @@ async def memory_conversation_agent(state: InstitutionAssistantState) -> Institu
     # Check for follow-up references (pronouns like "that", "it", "this FDR")
     follow_up_refs = _detect_follow_up_references(user_message, conversation_history)
 
+    execution_status = state.get('execution_status', 'pending')
+    execution_status_detail = state.get('execution_status_detail')
+    if execution_status in (None, '', 'pending'):
+        execution_status = 'error' if errors else 'completed'
+        if execution_status == 'error':
+            execution_status_detail = execution_status_detail or 'pipeline_error'
+
     return {
         **state,
         'conversation_history': conversation_history,
@@ -82,6 +94,8 @@ async def memory_conversation_agent(state: InstitutionAssistantState) -> Institu
             **state.get('resolved_references', {}),
             'follow_up_refs': follow_up_refs,
         },
+        'execution_status': execution_status,
+        'execution_status_detail': execution_status_detail,
         'errors': errors,
         'agent_trace': agent_trace,
         'current_agent': 'memory_conversation',

@@ -59,6 +59,20 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _is_expired(expires_at: Any) -> bool:
+    """Compare a possibly timezone-naive DB timestamp with current UTC time."""
+    if not expires_at:
+        return False
+    if isinstance(expires_at, str):
+        try:
+            expires_at = datetime.fromisoformat(expires_at)
+        except ValueError:
+            return True
+    if getattr(expires_at, 'tzinfo', None) is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    return expires_at < _now()
+
+
 class DispatchResult:
     """Standardized tool execution result."""
 
@@ -94,6 +108,37 @@ class DispatchResult:
             'execution_id': self.execution_id,
             'trace_id': self.trace_id,
         }
+
+
+async def _audit_tool_denial(
+    session: AsyncSession,
+    actor_user: Any,
+    tool_name: str,
+    action: str,
+    ip: str,
+    trace_id: str | None,
+    *,
+    reason: str,
+) -> None:
+    """Persist a security audit record for a denied tool execution attempt."""
+    try:
+        actor_id = getattr(actor_user, 'id', None)
+        await audit_record(
+            session,
+            actor_id if isinstance(actor_id, int) else None,
+            'user',
+            actor_id if isinstance(actor_id, int) else 0,
+            action,
+            ip,
+            {
+                'tool': [None, tool_name],
+                'reason': [None, reason],
+                'trace_id': [None, trace_id],
+            },
+            institution_id=getattr(actor_user, 'institution_id', None),
+        )
+    except Exception:
+        logger.warning('Failed to audit tool denial for %s.', tool_name, exc_info=True)
 
 
 def _fingerprint_request(tool_name: str, arguments: dict[str, Any]) -> str:
@@ -229,6 +274,10 @@ async def dispatch(
     # 5. Authorization - check role permissions
     for perm in metadata.required_permissions:
         if not _check_permission(actor_user, perm):
+            await _audit_tool_denial(
+                session, actor_user, tool_name, 'TOOL_UNAUTHORIZED', ip,
+                trace_id, reason=f'missing_permission:{perm}',
+            )
             return DispatchResult(
                 success=False,
                 tool_name=tool_name,
@@ -240,6 +289,10 @@ async def dispatch(
     # 6. Institution scope enforcement
     if metadata.institution_scope:
         if not institution_id:
+            await _audit_tool_denial(
+                session, actor_user, tool_name, 'TOOL_UNAUTHORIZED', ip,
+                trace_id, reason='missing_institution_scope',
+            )
             return DispatchResult(
                 success=False,
                 tool_name=tool_name,
@@ -254,6 +307,10 @@ async def dispatch(
             session, actor_user, arguments['fdr_ref'], ip, user_agent
         )
         if not fdr_auth:
+            await _audit_tool_denial(
+                session, actor_user, tool_name, 'TOOL_UNAUTHORIZED', ip,
+                trace_id, reason='fdr_not_authorized',
+            )
             return DispatchResult(
                 success=False,
                 tool_name=tool_name,
@@ -328,7 +385,7 @@ async def dispatch(
                 error='Confirmation token belongs to a different institution.',
                 trace_id=trace_id,
             )
-        if pending.expires_at and pending.expires_at < _now():
+        if _is_expired(pending.expires_at):
             return DispatchResult(
                 success=False,
                 tool_name=tool_name,
@@ -394,11 +451,12 @@ async def dispatch(
     # 10. Audit the execution (fail closed for state-changing tools)
     audit_success = False
     try:
+        actor_id = getattr(actor_user, 'id', None)
         await audit_record(
             session,
-            getattr(actor_user, 'id', None),
-            'institution_tool',
-            tool_name,
+            actor_id,
+            'user',
+            int(actor_id) if str(actor_id).isdigit() else 0,
             'TOOL_EXECUTED',
             ip,
             {
@@ -406,6 +464,7 @@ async def dispatch(
                 'success': [None, result.success if isinstance(result, DispatchResult) else True],
                 'trace_id': [None, trace_id],
             },
+            institution_id=getattr(actor_user, 'institution_id', None),
         )
         audit_success = True
     except Exception:
@@ -481,9 +540,13 @@ def _validate_arguments(schema: dict[str, Any], arguments: dict[str, Any]) -> No
             expected_type = field_schema.get('type')
             if expected_type == 'string' and not isinstance(value, str):
                 raise ValueError(f'Argument "{field_name}" must be a string.')
-            elif expected_type == 'integer' and not isinstance(value, int):
+            elif expected_type == 'integer' and (
+                not isinstance(value, int) or isinstance(value, bool)
+            ):
                 raise ValueError(f'Argument "{field_name}" must be an integer.')
-            elif expected_type == 'number' and not isinstance(value, (int, float)):
+            elif expected_type == 'number' and (
+                not isinstance(value, (int, float)) or isinstance(value, bool)
+            ):
                 raise ValueError(f'Argument "{field_name}" must be a number.')
             elif expected_type == 'boolean' and not isinstance(value, bool):
                 raise ValueError(f'Argument "{field_name}" must be a boolean.')
@@ -519,6 +582,13 @@ def _check_permission(actor_user: Any, permission: str) -> bool:
     return False
 
 
+def is_tool_allowed_for_actor(actor_user: Any, metadata: ToolMetadata) -> bool:
+    """Return whether the authenticated actor satisfies a tool's permissions."""
+    if actor_user is None or not getattr(actor_user, 'is_active', False):
+        return False
+    return all(_check_permission(actor_user, perm) for perm in metadata.required_permissions)
+
+
 async def _verify_fdr_access(
     session: AsyncSession,
     actor_user: Any,
@@ -526,12 +596,20 @@ async def _verify_fdr_access(
     ip: str,
     user_agent: str,
 ) -> bool:
-    """Verify that the user has access to the specified FDR."""
+    """Verify that the user has access to the specified FDR.
+
+    Only an exact normalized FDR number match within the caller's institution
+    is accepted; partial/ambiguous matches are never treated as authorized.
+    """
     from app.models.fdr import FDR
     from sqlalchemy import select as _select
 
+    if not isinstance(fdr_ref, str) or not fdr_ref.strip():
+        return False
     norm = fdr_ref.replace('-', '').replace('_', '').strip().casefold()
     institution_id = getattr(actor_user, 'institution_id', None)
+    if not institution_id:
+        return False
 
     candidates = list((await session.scalars(
         _select(FDR).where(
@@ -544,7 +622,7 @@ async def _verify_fdr_access(
         if f.fdr_number.replace('-', '').replace('_', '').casefold() == norm:
             return True
 
-    return len(candidates) > 0
+    return False
 
 
 async def is_confirmation_required(tool_name: str) -> bool:
@@ -587,17 +665,23 @@ async def create_pending_action(
 
 
 async def list_available_tools(actor_user: Any) -> list[dict[str, Any]]:
-    """List tools available to the given user."""
-    from app.services.institution_tools.registry import get_tool_catalog
+    """List enabled tools the given user is actually permitted to execute."""
+    from app.services.institution_tools.registry import (
+        TOOL_REGISTRY, get_tool_catalog,
+    )
+
+    if actor_user is None or not getattr(actor_user, 'is_active', False):
+        return []
 
     catalog = get_tool_catalog()
-    role = getattr(actor_user, 'role', None)
-
-    # Filter based on user role
-    if role == 'institution':
-        # Institution users see read-only tools + their own action tools
-        return [t for t in catalog if t['read_only'] or t['risk_level'] in ('low', 'medium')]
-    if role in ('aicte_official', 'admin'):
-        return catalog
-
-    return []
+    allowed: list[dict[str, Any]] = []
+    for tool in catalog:
+        meta = TOOL_REGISTRY.get(tool['name'])
+        if meta is None or not meta.enabled or not meta.available_to_institution_users:
+            continue
+        if not is_tool_allowed_for_actor(actor_user, meta):
+            continue
+        if meta.institution_scope and not getattr(actor_user, 'institution_id', None):
+            continue
+        allowed.append(tool)
+    return allowed
