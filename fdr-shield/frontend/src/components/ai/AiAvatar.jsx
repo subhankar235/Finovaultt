@@ -127,14 +127,14 @@ const AiAvatar = ({
             <ellipse rx="32" ry="60" fill="#ffffff" stroke="#8a949f" stroke-width="3" />
             <ellipse rx="25" ry="52" fill="none" stroke="#22b6e6" stroke-width="4" stroke-dasharray="14 6" />
             <ellipse rx="16" ry="34" fill="#dce3ea" stroke="#53606c" stroke-width="3" />
-            <ellipse cx="4" ry="18" rx="9" ry="20" fill="#1887b3" />
+            <ellipse cx="4" rx="9" ry="20" fill="#1887b3" />
           </g>
 
           <g id="right-ear">
             <ellipse rx="32" ry="60" fill="#ffffff" stroke="#8a949f" stroke-width="3" />
             <ellipse rx="25" ry="52" fill="none" stroke="#22b6e6" stroke-width="4" stroke-dasharray="14 6" />
             <ellipse rx="16" ry="34" fill="#dce3ea" stroke="#53606c" stroke-width="3" />
-            <ellipse cx="-4" ry="18" rx="9" ry="20" fill="#1887b3" />
+            <ellipse cx="-4" rx="9" ry="20" fill="#1887b3" />
           </g>
         </svg>
       </div>
