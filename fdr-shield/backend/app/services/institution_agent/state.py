@@ -33,6 +33,7 @@ class InstitutionAssistantState(TypedDict, total=False):
 
     # Intent and planning
     intent: Dict[str, Any]
+    request_scope: Dict[str, Any]
     resolved_references: Dict[str, Any]
     missing_information: List[str]
     execution_plan: Dict[str, Any]

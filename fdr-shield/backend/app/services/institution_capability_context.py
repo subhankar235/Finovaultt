@@ -124,6 +124,45 @@ def _humanize_tool_name(name: str) -> str:
     return ' '.join(part for part in str(name or '').split('_') if part).capitalize()
 
 
+_ARGUMENT_LABELS = {
+    'fdr_ref': 'FDR reference',
+    'fdr_number': 'FDR number',
+    'fdr_id': 'FDR',
+    'bank_name': 'bank name',
+    'min_amount': 'minimum amount',
+    'max_amount': 'maximum amount',
+    'days_ahead': 'days ahead',
+    'policy_ref': 'policy reference',
+    'clause_id': 'clause',
+    'fdr_refs': 'FDR references',
+    'new_fdr_number': 'replacement FDR number',
+    'issue_date': 'issue date',
+    'maturity_date': 'maturity date',
+    'document_type': 'document type',
+    'document_id': 'document',
+    'release_request_id': 'release request',
+    'notification_id': 'notification',
+    'action_id': 'action',
+    'conversation_id': 'conversation',
+    'target_language': 'target language',
+    'recipient_mode': 'recipient mode',
+    'custom_email': 'email address',
+    'corrected_fields': 'fields to correct',
+    'bank_account_details': 'bank account details',
+    'missing_fields': 'missing details',
+    'preference_text': 'preference',
+    'reminder_type': 'reminder type',
+    'institution_id': 'institution',
+}
+
+
+def _humanize_argument_name(name: str) -> str:
+    key = str(name or '').strip()
+    if key in _ARGUMENT_LABELS:
+        return _ARGUMENT_LABELS[key]
+    return ' '.join(part for part in key.replace('-', '_').split('_') if part) or key
+
+
 def _build_entry(tool: dict[str, Any]) -> dict[str, Any] | None:
     name = tool.get('name')
     meta = get_tool_metadata(name) if name else None
@@ -142,7 +181,8 @@ def _build_entry(tool: dict[str, Any]) -> dict[str, Any] | None:
     else:
         usage_note = 'State-changing action.'
     if required:
-        usage_note += f" Required input(s): {', '.join(required)}."
+        labels = [_humanize_argument_name(item) for item in required]
+        usage_note += f" Required input(s): {', '.join(labels)}."
 
     return {
         'name': name,
@@ -259,6 +299,11 @@ def select_relevant_capabilities(
     return [tool for _score, tool in scored[:limit]]
 
 
+def _user_facing_description(tool: dict[str, Any]) -> str:
+    description = str(tool.get('description') or '').strip()
+    return description.replace('the caller institution', 'your institution')
+
+
 def format_capability_overview(
     catalog: dict[str, Any] | None,
     question: str = '',
@@ -275,7 +320,7 @@ def format_capability_overview(
         for tool in relevant:
             lines.append(
                 f"- {tool.get('title')} [{tool.get('category_label')}]: "
-                f"{tool.get('description')} {tool.get('usage_note')}"
+                f"{_user_facing_description(tool)} {tool.get('usage_note')}"
             )
         return '\n'.join(lines)
 
@@ -289,7 +334,7 @@ def format_capability_overview(
         lines.append(f"\n{group.get('label')}:")
         for tool in tools:
             lines.append(
-                f"- {tool.get('title')}: {tool.get('description')} {tool.get('usage_note')}"
+                f"- {tool.get('title')}: {_user_facing_description(tool)} {tool.get('usage_note')}"
             )
     if len(lines) == 1:
         # No user-facing category available: show every permitted capability.
@@ -300,6 +345,6 @@ def format_capability_overview(
             for tool in group.get('tools') or []:
                 if isinstance(tool, dict):
                     lines.append(
-                        f"- {tool.get('title')}: {tool.get('description')} {tool.get('usage_note')}"
+                        f"- {tool.get('title')}: {_user_facing_description(tool)} {tool.get('usage_note')}"
                     )
     return '\n'.join(lines)

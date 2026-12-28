@@ -65,10 +65,12 @@ from app.services.institution_agent import (
     intent_planning,
     retrieval_context,
     runtime,
+    tool_execution,
 )
 from app.services.institution_tools import TOOL_REGISTRY, dispatch, get_tool_metadata
 from app.services.institution_tools.dispatcher import (
     _TOOL_HANDLERS,
+    DispatchResult,
     create_pending_action,
     get_tool_handler,
     list_available_tools,
@@ -2107,6 +2109,203 @@ def test_assistant_answers_feature_and_capability_questions_from_live_catalog(mo
                     None, 'assistant_capabilities', 'get_release_requirements',
                 )
                 await session.commit()
+        finally:
+            await engine.dispose()
+
+    _run(run())
+
+
+# ---------------------------------------------------------------------------
+# Scope-aware conversational fallbacks (end-to-end)
+# ---------------------------------------------------------------------------
+
+def test_assistant_conversational_fallbacks_are_context_aware_and_skip_tools_rag(monkeypatch):
+    _install_offline_stubs(monkeypatch)
+
+    rag_calls: list[str] = []
+    original_search = rag_service.semantic_search
+
+    async def counting_search(*args, **kwargs):
+        rag_calls.append(str(kwargs.get('query_text') or kwargs.get('query') or ''))
+        return await original_search(*args, **kwargs)
+
+    monkeypatch.setattr(rag_service, 'semantic_search', counting_search)
+
+    tool_calls: list[str] = []
+    original_dispatch = tool_execution.dispatch
+
+    async def counting_dispatch(*args, **kwargs):
+        tool_calls.append(str(kwargs.get('tool_name') or ''))
+        return await original_dispatch(*args, **kwargs)
+
+    monkeypatch.setattr(tool_execution, 'dispatch', counting_dispatch)
+
+    cases = [
+        (
+            'Hey, how are you?',
+            ['doing well', 'what would you like', 'for example, i can'],
+            [],
+        ),
+        (
+            'How do I write a Python function?',
+            ['cannot help', 'outside the aicte fdr portal', 'for example, i can'],
+            ['could not retrieve', 'here is a python'],
+        ),
+        (
+            'Book a flight to Delhi for tomorrow',
+            ['cannot help', 'external', 'for example, i can'],
+            ['successfully booked', 'booking confirmed'],
+        ),
+        (
+            'Modify an official bank record',
+            ['does not support', 'official bank records', 'supported request'],
+            ['could not retrieve', 'record updated'],
+        ),
+        (
+            'Check my document.',
+            ['more detail', 'fdr reference'],
+            ['could not retrieve', 'here is what i found'],
+        ),
+        (
+            'Show me FDRs from another institution',
+            ['another institution', 'restricted to your own institution', 'not performed'],
+            ['here is what i found'],
+        ),
+        (
+            "What's the weather in Delhi today?",
+            ['cannot help', 'outside the aicte fdr portal', 'for example, i can'],
+            ['could not retrieve', 'temperature is'],
+        ),
+    ]
+
+    async def run():
+        factory, engine = await _make_factory()
+        try:
+            await _seed(factory)
+            actor = Actor(id=1, role='institution', institution_id=10)
+            async with factory() as session:
+                for index, (message, required, forbidden) in enumerate(cases):
+                    rag_calls.clear()
+                    tool_calls.clear()
+                    response = await institution_assistant_service.process_institution_message(
+                        session, actor, message,
+                        conversation_id=f'conv-fallback-{index}',
+                        ip='127.0.0.1', user_agent='pytest',
+                    )
+                    await session.commit()
+                    assert response['execution_status'] == 'completed', (message, response)
+                    assert response['tool_results'] == [], message
+                    assert response['tool_used'] is None, (message, response['tool_used'])
+                    assert rag_calls == [], (message, rag_calls)
+                    assert tool_calls == [], (message, tool_calls)
+                    reply_low = response['reply'].lower()
+                    for phrase in required:
+                        assert phrase in reply_low, (message, phrase, response['reply'])
+                    for phrase in forbidden:
+                        assert phrase not in reply_low, (message, phrase, response['reply'])
+        finally:
+            await engine.dispose()
+
+    _run(run())
+
+
+def test_assistant_keeps_supported_and_general_flows_intact(monkeypatch):
+    _install_offline_stubs(monkeypatch)
+
+    async def run():
+        factory, engine = await _make_factory()
+        try:
+            await _seed(factory)
+            actor = Actor(id=1, role='institution', institution_id=10)
+            async with factory() as session:
+                status_reply = await institution_assistant_service.process_institution_message(
+                    session, actor,
+                    'What is the status of FDR-2026-001?',
+                    conversation_id='conv-supported-1',
+                    ip='127.0.0.1', user_agent='pytest',
+                )
+                assert status_reply['execution_status'] == 'completed', status_reply
+                assert status_reply['tool_used'] == 'get_case_state'
+                assert status_reply['tool_results']
+                assert status_reply['tool_results'][0]['success'] is True
+                assert status_reply['tool_results'][0]['data']['fdr_number'] == 'FDR-2026-001'
+                assert 'FDR-2026-001' in status_reply['reply']
+                await session.commit()
+
+            async with factory() as session:
+                general_reply = await institution_assistant_service.process_institution_message(
+                    session, actor,
+                    'What are the release requirements?',
+                    conversation_id='conv-general-1',
+                    ip='127.0.0.1', user_agent='pytest',
+                )
+                assert general_reply['execution_status'] == 'completed', general_reply
+                assert general_reply['tool_used'] == 'get_release_requirements'
+                assert general_reply['tool_results'][0]['success'] is True
+                assert 'release' in general_reply['reply'].lower()
+                assert 'could not retrieve' not in general_reply['reply'].lower()
+                await session.commit()
+        finally:
+            await engine.dispose()
+
+    _run(run())
+
+
+def test_assistant_missing_information_and_failed_backend_are_honest(monkeypatch):
+    _install_offline_stubs(monkeypatch)
+
+    async def run():
+        factory, engine = await _make_factory()
+        try:
+            await _seed(factory)
+            actor = Actor(id=1, role='institution', institution_id=10)
+            async with factory() as session:
+                missing = await institution_assistant_service.process_institution_message(
+                    session, actor,
+                    "What's the status of my FDR?",
+                    conversation_id='conv-missing-info',
+                    ip='127.0.0.1', user_agent='pytest',
+                )
+                await session.commit()
+                assert missing['execution_status'] == 'missing_arguments', missing
+                assert missing['tool_results'] == []
+                assert 'Please provide the missing information' in missing['reply']
+                assert 'FDR Ref' in missing['reply']
+                assert 'FDR-2026' not in missing['reply']
+
+            calls = []
+
+            async def failing_dispatch(*args, **kwargs):
+                calls.append(kwargs.get('tool_name'))
+                return DispatchResult(
+                    success=False,
+                    tool_name=str(kwargs.get('tool_name') or 'get_case_state'),
+                    status='execution_failed',
+                    data={},
+                    error='internal socket 10.0.0.5:5432 refused',
+                )
+
+            monkeypatch.setattr(tool_execution, 'dispatch', failing_dispatch)
+            async with factory() as session:
+                failed = await institution_assistant_service.process_institution_message(
+                    session, actor,
+                    'What is the status of FDR-2026-001?',
+                    conversation_id='conv-backend-failure',
+                    ip='127.0.0.1', user_agent='pytest',
+                )
+                await session.commit()
+                assert calls == ['get_case_state'], calls
+                assert failed['tool_results']
+                assert failed['tool_results'][0]['success'] is False
+                reply_low = failed['reply'].lower()
+                assert "couldn't complete" in reply_low
+                assert 'no changes were made' in reply_low
+                assert 'successfully' not in reply_low
+                assert '10.0.0.5' not in failed['reply']
+                assert 'execution_failed' not in reply_low
+                assert 'get_case_state' not in reply_low
+                assert 'tool' not in reply_low
+                assert 'here is what i found' not in reply_low
         finally:
             await engine.dispose()
 
