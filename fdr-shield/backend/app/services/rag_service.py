@@ -408,15 +408,24 @@ async def hybrid_search(
     Uses Reciprocal Rank Fusion (RRF) to combine results from both
     search methods, then re-ranks by combined score.
     """
-    semantic_results = await semantic_search(
-        session,
-        query_text=query_text,
-        institution_id=institution_id,
-        fdr_id=fdr_id,
-        document_type=document_type,
-        source_type=source_type,
-        top_k=top_k * 2,  # Get more for fusion
-    )
+    try:
+        semantic_results = await semantic_search(
+            session,
+            query_text=query_text,
+            institution_id=institution_id,
+            fdr_id=fdr_id,
+            document_type=document_type,
+            source_type=source_type,
+            top_k=top_k * 2,  # Get more for fusion
+        )
+    except Exception as exc:
+        # The embedding provider can be down or rate-limited; keyword search
+        # still works without vectors, so keep retrieval usable.
+        logger.warning(
+            'Semantic search unavailable (%s); using keyword search only.',
+            type(exc).__name__,
+        )
+        semantic_results = []
     keyword_results = await keyword_search(
         session,
         query_text=query_text,
@@ -634,4 +643,53 @@ async def ingest_policy_document(
         institution_id=None,  # AICTE-wide
         document_version=document_version,
         access_scope='aicte',
+    )
+
+
+def build_fdr_ocr_text(ocr_data: Optional[Dict[str, Any]]) -> str:
+    """Render structured OCR fields of an FDR scan as readable RAG text."""
+    if not isinstance(ocr_data, dict):
+        return ''
+    labels = (
+        ('fdr_number', 'FDR number'),
+        ('bank_name', 'Bank'),
+        ('branch', 'Branch'),
+        ('holder_name', 'Holder'),
+        ('amount', 'Amount'),
+        ('issue_date', 'Issue date'),
+        ('maturity_date', 'Maturity date'),
+        ('document_format', 'Document format'),
+        ('format_reason', 'Format note'),
+    )
+    parts: List[str] = []
+    for key, label in labels:
+        value = ocr_data.get(key)
+        if value is None or str(value).strip() == '':
+            continue
+        parts.append(f'{label}: {value}')
+    return '. '.join(parts)
+
+
+async def ingest_fdr_ocr_data(
+    session: AsyncSession,
+    *,
+    fdr_id: int,
+    institution_id: Optional[int],
+    ocr_data: Optional[Dict[str, Any]],
+) -> Optional[RAGDocument]:
+    """Ingest one FDR's OCR field text into RAG.
+
+    Returns ``None`` when there is no usable text or no tenant to scope it to.
+    Re-ingesting the same content is deduplicated by ``ingest_document``.
+    """
+    if institution_id is None:
+        return None
+    content = build_fdr_ocr_text(ocr_data)
+    if not content:
+        return None
+    return await ingest_fdr_document(
+        session,
+        fdr_id=fdr_id,
+        institution_id=int(institution_id),
+        content=content,
     )

@@ -357,11 +357,29 @@ async def _execute_node(claim: dict) -> tuple[dict, str | None]:
             await record(session, None, 'fdr', fdr.id, 'DOCUMENT_EXTRACTED', 'workflow-worker',
                 {'document_id': [None, doc.id], 'confidence': [None, float(extracted.confidence)]},
                 actor_type='system', institution_id=fdr.institution_id)
+            async def _index_ocr_text() -> None:
+                """Best-effort: copy OCR text into RAG; never fail the node."""
+                try:
+                    from app.services.rag_service import ingest_fdr_ocr_data
+                    await ingest_fdr_ocr_data(
+                        session,
+                        fdr_id=fdr.id,
+                        institution_id=fdr.institution_id,
+                        ocr_data=fdr.ocr_data,
+                    )
+                except Exception:
+                    logger.warning(
+                        'RAG ingest of FDR %s OCR data failed.', fdr.id, exc_info=True,
+                    )
+                    await session.rollback()
+
             if extracted.confidence <= 0:
                 await session.commit()
+                await _index_ocr_text()
                 return output, 'correction'
             fdr.verification_level = VerificationLevel.EXTRACTED.value
             await session.commit()
+            await _index_ocr_text()
             return output, None
 
         if claim['node'] == 'validate_fields':
