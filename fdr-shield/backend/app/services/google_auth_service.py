@@ -27,9 +27,8 @@ from app.models.user import User
 from app.models.user_identity import UserIdentity
 from app.models.auth_records import RefreshToken, LoginAttempt
 from app.services.audit_service import record
-from starlette.concurrency import run_in_threadpool
 
-from app.integrations.email_client import send_email
+from app.integrations.email_client import deliver_email, send_email
 from app.services.auth_service import user_public
 
 logger = logging.getLogger(__name__)
@@ -426,7 +425,7 @@ async def authenticate_google(
                  'GOOGLE_REGISTERED', ip or '',
                  {'role': [None, user.role], 'status': [None, user.status],
                   'provider': [None, GOOGLE_PROVIDER]})
-    await run_in_threadpool(
+    await deliver_email(
         send_email, user.email,
         'NidhiTrack Google account registered',
         f'<p>Your NidhiTrack account has been registered using Google Sign-In '
