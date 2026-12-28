@@ -110,19 +110,55 @@ def test_institution_recommendations_respect_institution_scope_and_are_advisory(
 
 
 def test_expensive_endpoint_rate_limiter_enforces_worker_fallback(monkeypatch):
-    import redis
+    import warnings
+    import app.services.rate_limit_service as rate_limit_service
+
     class BrokenRedis:
-        @staticmethod
-        def from_url(*args,**kwargs): return BrokenRedis()
-        def eval(self,*args,**kwargs): raise ConnectionError('unavailable')
-        def close(self): pass
-    monkeypatch.setattr(redis.Redis,'from_url',BrokenRedis.from_url)
+        async def eval(self, *args, **kwargs):
+            raise ConnectionError('unavailable')
+
+    async def get_broken_redis():
+        return BrokenRedis()
+
+    monkeypatch.setattr(rate_limit_service, 'get_redis_client', get_broken_redis)
     identity=f'phase14-test-{datetime.now(timezone.utc).timestamp()}'
     async def run():
-        await enforce_rate_limit('test-scope',identity,1,60)
-        with pytest.raises(RateLimitError):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
             await enforce_rate_limit('test-scope',identity,1,60)
+            with pytest.raises(RateLimitError):
+                await enforce_rate_limit('test-scope',identity,1,60)
+            await asyncio.sleep(0)
+        assert not any(
+            'was never awaited' in str(warning.message) for warning in caught
+        )
     asyncio.run(run())
+
+
+def test_rate_limiter_awaits_async_redis_and_uses_atomic_counter(monkeypatch):
+    import app.services.rate_limit_service as rate_limit_service
+
+    class AsyncRedis:
+        def __init__(self):
+            self.calls = []
+
+        async def eval(self, *args):
+            self.calls.append(args)
+            return 1
+
+    fake = AsyncRedis()
+
+    async def get_redis():
+        return fake
+
+    monkeypatch.setattr(rate_limit_service, 'get_redis_client', get_redis)
+    async def run():
+        await enforce_rate_limit('assistant', 'test-user', 2, 60)
+
+    asyncio.run(run())
+    assert len(fake.calls) == 1
+    assert fake.calls[0][0] == rate_limit_service._SCRIPT
+    assert fake.calls[0][1:] == (1, fake.calls[0][2], 60)
 
 
 def test_configured_upload_scanner_rejects_found_and_fails_closed(monkeypatch):

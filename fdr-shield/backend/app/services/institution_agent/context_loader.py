@@ -13,6 +13,7 @@ from typing import Any
 from sqlalchemy import select
 
 from app.services.institution_agent.argument_builder import extract_fdr_ref
+from app.services.institution_capability_context import build_capability_catalog
 from app.services.institution_agent.runtime import get_institution_runtime
 from app.services.institution_agent.state import InstitutionAssistantState
 from app.services.institution_conversation import (
@@ -39,6 +40,7 @@ async def context_loader_agent(state: InstitutionAssistantState) -> InstitutionA
     summary_text = state.get('conversation_summary') or ''
     preference_text = state.get('user_preferences') or ''
     institution_context: dict[str, Any] = dict(state.get('institution_context') or {})
+    capability_catalog: dict[str, Any] = dict(state.get('capability_catalog') or {})
     fdr_ref = (
         state.get('fdr_ref')
         or (state.get('resolved_references') or {}).get('fdr_ref')
@@ -46,6 +48,15 @@ async def context_loader_agent(state: InstitutionAssistantState) -> InstitutionA
     )
 
     context_errors: list[str] = []
+    # 0. Live permission-filtered capability catalog derived from the
+    # registered tool metadata (never hardcoded Q&A).
+    if not capability_catalog:
+        try:
+            capability_catalog = await build_capability_catalog(actor_user)
+        except Exception as exc:
+            logger.warning('Context loader could not build capability catalog: %s', type(exc).__name__)
+            context_errors.append('capability_catalog')
+
     if session is not None and actor_user is not None:
         # 1. Conversation history (user-scoped)
         if conversation_id and not history:
@@ -137,6 +148,7 @@ async def context_loader_agent(state: InstitutionAssistantState) -> InstitutionA
         'history_count': len(history),
         'has_summary': bool(summary_text),
         'has_preferences': bool(preference_text),
+        'capability_tool_count': capability_catalog.get('tool_count', 0),
         'fdr_ref': fdr_ref,
         'partial_errors': context_errors,
     })
@@ -147,6 +159,7 @@ async def context_loader_agent(state: InstitutionAssistantState) -> InstitutionA
         'conversation_summary': summary_text,
         'user_preferences': preference_text,
         'institution_context': institution_context,
+        'capability_catalog': capability_catalog,
         'fdr_ref': fdr_ref,
         'resolved_references': resolved_references,
         'context_loaded': True,

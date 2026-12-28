@@ -1,5 +1,6 @@
 """Backend email delivery via Resend (primary) or SMTP fallback."""
 
+import inspect
 import logging
 import smtplib
 import ssl
@@ -214,6 +215,20 @@ async def send_email(to: str, subject: str, html_body: str) -> bool:
     """Backward-compatible async wrapper returning bool."""
     result = await send_email_result(to, subject, html_body)
     return bool(result.get('accepted'))
+
+
+async def deliver_email(send_email_fn, to: str, subject: str, html_body: str) -> bool:
+    """Invoke an injected sync or async sender and await async results.
+
+    Service modules import ``send_email`` directly so tests can replace it with
+    a synchronous collector. Production uses the async implementation above,
+    which already offloads blocking provider I/O to a threadpool; passing that
+    async function to ``run_in_threadpool`` would return an unawaited coroutine.
+    """
+    result = send_email_fn(to, subject, html_body)
+    if inspect.isawaitable(result):
+        result = await result
+    return bool(result)
 
 
 async def send_custom_email_verification(to: str, token: str) -> bool:

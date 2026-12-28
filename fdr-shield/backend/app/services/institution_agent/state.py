@@ -28,6 +28,7 @@ class InstitutionAssistantState(TypedDict, total=False):
     conversation_summary: Optional[str]
     user_preferences: str
     institution_context: Dict[str, Any]
+    capability_catalog: Dict[str, Any]
     context_loaded: bool
 
     # Intent and planning

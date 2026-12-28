@@ -169,8 +169,12 @@ async def resolve_fdr_reference(session: AsyncSession, actor: User, reference: s
     query = select(FDR)
     if actor.role == Role.INSTITUTION.value:
         query = query.where(FDR.institution_id == actor.institution_id)
+    # Prefer an exact, case-sensitive match on the stored number. Case or
+    # formatting variants fall through to the normalized lookup below so that
+    # ambiguous references (e.g. two records differing only by separators) are
+    # rejected instead of silently guessed.
     literal_matches = list((await session.scalars(
-        query.where(func.lower(func.trim(FDR.fdr_number)) == reference.strip().lower())
+        query.where(func.trim(FDR.fdr_number) == reference.strip())
         .order_by(FDR.id.desc())
     )).all())
     if len(literal_matches) == 1:

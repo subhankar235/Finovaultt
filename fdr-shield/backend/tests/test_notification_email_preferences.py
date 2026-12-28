@@ -127,6 +127,27 @@ async def test_expired_and_invalid_tokens_have_distinct_results():
 
 
 @pytest.mark.asyncio
+async def test_deliver_email_awaits_async_sender_and_accepts_sync_sender():
+    from app.integrations.email_client import deliver_email
+
+    async_calls = []
+    sync_calls = []
+
+    async def async_sender(to, subject, html):
+        async_calls.append((to, subject, html))
+        return {'accepted': True}
+
+    def sync_sender(to, subject, html):
+        sync_calls.append((to, subject, html))
+        return True
+
+    assert await deliver_email(async_sender, 'async@example.test', 'S1', '<p>1</p>') is True
+    assert await deliver_email(sync_sender, 'sync@example.test', 'S2', '<p>2</p>') is True
+    assert async_calls == [('async@example.test', 'S1', '<p>1</p>')]
+    assert sync_calls == [('sync@example.test', 'S2', '<p>2</p>')]
+
+
+@pytest.mark.asyncio
 async def test_smtp_provider_fails_closed_without_credentials(monkeypatch):
     from app.core.config import get_settings
     from app.integrations.email_client import send_email

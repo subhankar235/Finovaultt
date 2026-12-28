@@ -20,9 +20,8 @@ from app.models.institution import Institution
 from app.models.user import User
 from app.schemas.auth import InstitutionRegistrationRequest, OfficialRegistrationRequest
 from app.services.audit_service import record
-from starlette.concurrency import run_in_threadpool
 
-from app.integrations.email_client import send_email
+from app.integrations.email_client import deliver_email, send_email
 
 GENERIC_INVALID = 'Invalid email or password.'
 
@@ -143,7 +142,7 @@ async def login(session: AsyncSession, email: str, password: str, portal: str,
                 user.locked_until = now + timedelta(minutes=cfg.lockout_minutes)
                 await record(session, user.id, 'user', user.id, 'ACCOUNT_LOCKED', ip or '',
                              {'status': [AccountStatus.ACTIVE.value, AccountStatus.LOCKED.value]})
-                await run_in_threadpool(
+                await deliver_email(
                     send_email, user.email, 'NidhiTrack account temporarily locked',
                     f'<p>Your account is temporarily locked after repeated failed sign-in attempts. Try again after {cfg.lockout_minutes} minutes or contact an administrator.</p>')
         await _log_attempt(session, normalized, audit_portal, False, failure_reason, ip, user_agent)
@@ -285,7 +284,7 @@ async def change_password(session: AsyncSession, user: User, current: str, new: 
     await session.execute(update(RefreshToken).where(RefreshToken.user_id == user.id,
         RefreshToken.revoked_at.is_(None)).values(revoked_at=utcnow()))
     await record(session, user.id, 'user', user.id, 'PASSWORD_CHANGED', ip or '', {})
-    await run_in_threadpool(
+    await deliver_email(
         send_email, user.email, 'NidhiTrack password changed',
         '<p>Your account password was changed. If this was not you, contact an administrator.</p>',
     )
@@ -367,7 +366,7 @@ async def accept_invite(session: AsyncSession, raw: str, password: str, full_nam
     user.is_active = True
     user.email_verified_at = utcnow()
     await record(session, user.id, 'user', user.id, 'INVITE_ACCEPTED', 'system', {'status': [AccountStatus.INVITED.value, user.status]})
-    await run_in_threadpool(
+    await deliver_email(
         send_email, user.email, 'NidhiTrack account activated',
         '<p>Your invited account is active and ready to use.</p>',
     )
@@ -379,7 +378,7 @@ async def request_password_reset(session: AsyncSession, email: str) -> None:
     eligible = bool(user and user.status in {AccountStatus.ACTIVE.value, AccountStatus.LOCKED.value})
     raw = await issue_one_time_token(session, user, 'RESET_PASSWORD', timedelta(minutes=30)) if eligible and user else secrets.token_urlsafe(36)
     cfg = get_settings()
-    await run_in_threadpool(
+    await deliver_email(
         send_email, normalized, 'Reset your NidhiTrack password',
         f'<p>If a reset was requested for an eligible account, use this one-time link: <a href="{cfg.frontend_origin}/reset-password?token={raw}">Continue</a>.</p>',
     )
@@ -403,7 +402,7 @@ async def reset_password(session: AsyncSession, raw: str, password: str) -> None
     await session.execute(update(RefreshToken).where(RefreshToken.user_id == user.id,
         RefreshToken.revoked_at.is_(None)).values(revoked_at=utcnow()))
     await record(session, user.id, 'user', user.id, 'PASSWORD_RESET_COMPLETED', 'system', {})
-    await run_in_threadpool(
+    await deliver_email(
         send_email, user.email, 'NidhiTrack password reset completed',
         '<p>Your account password was reset. If this was not you, contact an administrator.</p>',
     )

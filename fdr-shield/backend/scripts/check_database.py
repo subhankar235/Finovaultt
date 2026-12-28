@@ -5,27 +5,28 @@ import asyncio
 import json
 import os
 from pathlib import Path
+import sys
 import socket
 import ssl
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import asyncpg
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import create_async_engine
+from app.core.config import get_settings
 
-DEFAULT_DATABASE_URL = 'postgresql+asyncpg://fdr:fdr@localhost:5432/fdrshield'
+ENV_FILE = Path(__file__).resolve().parents[1] / '.env'
 
 
 def _database_url() -> tuple[str, str]:
     if os.environ.get('DATABASE_URL'):
         return os.environ['DATABASE_URL'], 'environment'
-    env_file = Path(__file__).resolve().parents[1] / '.env'
-    if env_file.exists():
-        for line in env_file.read_text(encoding='utf-8-sig').splitlines():
-            if line.strip().startswith('DATABASE_URL='):
-                return line.split('=', 1)[1].strip(), 'env_file'
-    return DEFAULT_DATABASE_URL, 'default'
+    return get_settings().database_url, (
+        ENV_FILE.name if ENV_FILE.is_file() else 'defaults'
+    )
 
 
 def _classify(exc: BaseException) -> str:

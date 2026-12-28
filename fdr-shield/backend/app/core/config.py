@@ -7,8 +7,12 @@ from sqlalchemy.exc import ArgumentError
 from cryptography.fernet import Fernet
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=Path(__file__).resolve().parents[2] / '.env', extra='ignore')
+    model_config = SettingsConfigDict(
+        env_file=Path(__file__).resolve().parents[2] / '.env',
+        extra='ignore',
+    )
     app_env: str = 'dev'
     database_url: str = 'postgresql+asyncpg://fdr:fdr@localhost:5432/fdrshield'
     database_connect_timeout: float = 10

@@ -59,3 +59,14 @@ def test_liveness_and_database_readiness_are_separate(monkeypatch):
     response = client.get('/health/database')
     assert response.status_code == 503
     assert response.json()['database']['category'] == 'dns'
+
+    async def database_schema_outdated():
+        raise main.DatabaseSchemaError({'institution_conversation_messages'})
+
+    monkeypatch.setattr(main, 'check_database', database_schema_outdated)
+    response = client.get('/health/ready')
+    assert response.status_code == 503
+    body = response.json()
+    assert body['status'] == 'not_ready'
+    assert body['database']['category'] == 'schema_outdated'
+    assert body['database']['missing_tables'] == ['institution_conversation_messages']
