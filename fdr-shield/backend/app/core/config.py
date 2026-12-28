@@ -1,5 +1,4 @@
 from functools import lru_cache
-import os
 from pathlib import Path
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from pydantic import model_validator
@@ -9,26 +8,11 @@ from cryptography.fernet import Fernet
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
-def settings_env_file() -> Path | None:
-    """Select a development env file without loading local files in production.
-
-    Environment variables always take precedence over this file through
-    pydantic-settings. Production therefore reads deployment-injected values
-    only; it never falls back to a developer or checked-in dotenv file.
-    """
-    app_env = os.environ.get('APP_ENV', 'dev').strip().lower()
-    if app_env == 'test':
-        return None
-    if app_env not in {'dev', 'development'}:
-        return None
-
-    backend_dir = Path(__file__).resolve().parents[2]
-    local_file = backend_dir / '.env.local'
-    return local_file if local_file.is_file() else backend_dir / '.env'
-
-
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=settings_env_file(), extra='ignore')
+    model_config = SettingsConfigDict(
+        env_file=Path(__file__).resolve().parents[2] / '.env',
+        extra='ignore',
+    )
     app_env: str = 'dev'
     database_url: str = 'postgresql+asyncpg://fdr:fdr@localhost:5432/fdrshield'
     database_connect_timeout: float = 10

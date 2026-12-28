@@ -16,15 +16,16 @@ from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import create_async_engine
-from app.core.config import get_settings, settings_env_file
+from app.core.config import get_settings
+
+ENV_FILE = Path(__file__).resolve().parents[1] / '.env'
 
 
 def _database_url() -> tuple[str, str]:
     if os.environ.get('DATABASE_URL'):
         return os.environ['DATABASE_URL'], 'environment'
-    env_file = settings_env_file()
     return get_settings().database_url, (
-        env_file.name if env_file is not None and env_file.is_file() else 'defaults'
+        ENV_FILE.name if ENV_FILE.is_file() else 'defaults'
     )
 
 
