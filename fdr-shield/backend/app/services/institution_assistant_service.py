@@ -551,6 +551,7 @@ async def _process_confirmation_message(
                 plan_summary=plan_summary_for_reply,
                 verification=final_state.get('verification') or None,
                 settings=settings,
+                capability_context=final_state.get('capability_catalog') or None,
             )
         except Exception:
             logger.warning('Final grounded reply generation failed on resume.', exc_info=True)
@@ -559,6 +560,7 @@ async def _process_confirmation_message(
                 tool_results=tool_results,
                 rag_context=rag_context,
                 conversation_history=final_state.get('conversation_history') or [],
+                capability_context=final_state.get('capability_catalog') or None,
             )
         reply = enforce_guardrails(reply)
         missing_information = list(final_state.get('missing_information') or [])
@@ -888,6 +890,7 @@ async def process_institution_message(
                 plan_summary=plan_summary_for_reply,
                 verification=final_state.get('verification') or None,
                 settings=settings,
+                capability_context=final_state.get('capability_catalog') or None,
             )
         except Exception:
             logger.warning('Final grounded reply generation failed.', exc_info=True)
@@ -896,6 +899,7 @@ async def process_institution_message(
                 tool_results=tool_results,
                 rag_context=rag_context,
                 conversation_history=final_state.get('conversation_history', []),
+                capability_context=final_state.get('capability_catalog') or None,
             )
     else:
         reply, source_tag = await generate_institution_reply(
@@ -903,6 +907,7 @@ async def process_institution_message(
             tool_results=tool_results,
             rag_context=rag_context,
             conversation_history=final_state.get('conversation_history', []),
+            capability_context=final_state.get('capability_catalog') or None,
         )
 
     # Apply guardrails

@@ -66,7 +66,7 @@ from app.services.institution_agent import (
     retrieval_context,
     runtime,
 )
-from app.services.institution_tools import TOOL_REGISTRY, dispatch
+from app.services.institution_tools import TOOL_REGISTRY, dispatch, get_tool_metadata
 from app.services.institution_tools.dispatcher import (
     _TOOL_HANDLERS,
     create_pending_action,
@@ -1947,6 +1947,166 @@ def test_retrieval_runs_rag_only_when_planner_requires_it(monkeypatch):
                 assert ran['citations'][0]['citation_id'] == '[1]'
                 assert ran['evidence'][0]['source'] == 'rag'
                 assert ran['agent_trace'][-1]['rag_skipped'] is False
+        finally:
+            await engine.dispose()
+
+    _run(run())
+
+
+# ---------------------------------------------------------------------------
+# Dynamic capability/help context (no hardcoded Q&A)
+# ---------------------------------------------------------------------------
+
+def test_capability_catalog_is_live_and_permission_filtered():
+    from app.services.institution_capability_context import (
+        build_capability_catalog,
+        format_capability_overview,
+        select_relevant_capabilities,
+    )
+
+    async def run():
+        institution = Actor(id=1, role='institution', institution_id=10)
+        official = Actor(id=3, role='aicte_official', institution_id=10)
+        inactive = Actor(id=5, role='institution', institution_id=10)
+        inactive.is_active = False
+
+        inst_catalog = await build_capability_catalog(institution)
+        official_catalog = await build_capability_catalog(official)
+        inactive_catalog = await build_capability_catalog(inactive)
+
+        assert inst_catalog['source'] == 'live_tool_registry'
+        assert inst_catalog['tool_count'] > 20
+        assert official_catalog['tool_count'] >= inst_catalog['tool_count']
+        assert inactive_catalog['tool_count'] == 0
+
+        def tool_entries(catalog):
+            return {
+                tool['name']: tool
+                for group in catalog['categories']
+                for tool in group['tools']
+            }
+
+        inst_tools = tool_entries(inst_catalog)
+        official_tools = tool_entries(official_catalog)
+
+        assert 'get_notifications' in inst_tools
+        assert 'update_notification_preferences' in inst_tools
+        assert 'execute_institution_tool' not in inst_tools
+        assert 'execute_institution_tool' in official_tools
+
+        notifications = inst_tools['get_notifications']
+        assert notifications['description'] == get_tool_metadata('get_notifications').description
+        assert notifications['read_only'] is True
+
+        relevant = select_relevant_capabilities(
+            inst_catalog, 'How do I use the notification features?',
+        )
+        relevant_names = {tool['name'] for tool in relevant}
+        assert 'get_notifications' in relevant_names
+        assert 'update_notification_preferences' in relevant_names
+
+        overview = format_capability_overview(
+            inst_catalog, 'How do I use the notification features?',
+        )
+        assert 'notification' in overview.lower()
+        assert 'confirmation' in overview.lower()
+
+        full_overview = format_capability_overview(
+            inst_catalog, 'What can you do for me?',
+        )
+        assert 'FDR and Case Information' in full_overview
+        assert 'Notifications' in full_overview
+        assert 'execute_institution_tool' not in full_overview
+
+    _run(run())
+
+
+def test_deterministic_planners_use_capability_catalog_instead_of_data_tools():
+    from app.services.institution_capability_context import build_capability_catalog
+    from app.services.institution_agent.planner import build_deterministic_plan
+
+    async def run():
+        actor = Actor(id=1, role='institution', institution_id=10)
+        catalog = await build_capability_catalog(actor)
+        available = await list_available_tools(actor)
+
+        notification_plan = build_deterministic_plan(
+            {'user_message': 'How do I use the notification features?'},
+            available,
+        )
+        assert notification_plan.intent == 'assistant_capabilities'
+        assert notification_plan.steps == []
+        assert notification_plan.requires_rag is False
+        assert catalog['tool_count'] > 0
+
+        release_plan = build_deterministic_plan(
+            {'user_message': 'Can you tell me about the releases feature?'},
+            available,
+        )
+        assert release_plan.steps
+        assert all(step.action == 'tool' for step in release_plan.steps)
+        assert all(
+            step.tool_name in {'get_release_requirements'}
+            for step in release_plan.steps
+        )
+        assert release_plan.requires_rag is False
+
+    _run(run())
+
+
+def test_assistant_answers_feature_and_capability_questions_from_live_catalog(monkeypatch):
+    _install_offline_stubs(monkeypatch)
+
+    async def run():
+        factory, engine = await _make_factory()
+        try:
+            await _seed(factory)
+            actor = Actor(id=1, role='institution', institution_id=10)
+
+            async with factory() as session:
+                notification_reply = await institution_assistant_service.process_institution_message(
+                    session, actor,
+                    'How do I use the notification features?',
+                    conversation_id='conv-cap-1',
+                    ip='127.0.0.1', user_agent='pytest',
+                )
+                assert notification_reply['execution_status'] == 'completed', notification_reply
+                assert notification_reply['tool_results'] == []
+                assert notification_reply['tool_used'] in (None, 'assistant_capabilities')
+                reply_low = notification_reply['reply'].lower()
+                assert 'notification' in reply_low
+                assert 'confirmation' in reply_low
+                assert 'could not retrieve any information' not in reply_low
+                await session.commit()
+
+            async with factory() as session:
+                capability_reply = await institution_assistant_service.process_institution_message(
+                    session, actor,
+                    'What can you do for me?',
+                    conversation_id='conv-cap-2',
+                    ip='127.0.0.1', user_agent='pytest',
+                )
+                assert capability_reply['execution_status'] == 'completed', capability_reply
+                assert capability_reply['tool_results'] == []
+                assert 'notifications' in capability_reply['reply'].lower()
+                assert 'fdr and case information' in capability_reply['reply'].lower()
+                await session.commit()
+
+            async with factory() as session:
+                release_reply = await institution_assistant_service.process_institution_message(
+                    session, actor,
+                    'Can you tell me about the releases feature?',
+                    conversation_id='conv-cap-3',
+                    ip='127.0.0.1', user_agent='pytest',
+                )
+                assert release_reply['execution_status'] == 'completed', release_reply
+                assert 'release' in release_reply['reply'].lower()
+                assert 'confirmation' in release_reply['reply'].lower()
+                assert 'could not retrieve any information' not in release_reply['reply'].lower()
+                assert release_reply['tool_used'] in (
+                    None, 'assistant_capabilities', 'get_release_requirements',
+                )
+                await session.commit()
         finally:
             await engine.dispose()
 

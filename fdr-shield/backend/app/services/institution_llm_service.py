@@ -17,6 +17,12 @@ from typing import Optional
 import httpx
 
 from app.core.config import get_settings
+from app.services.institution_capability_context import (
+    format_capability_overview,
+    is_capability_question,
+    is_feature_usage_question,
+    select_relevant_capabilities,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -120,8 +126,8 @@ _DEFAULT_REPLY_SYSTEM_PROMPT = (
     'submitted as an institutional security deposit; it never means Faculty Development Record. '
     '\n\n'
     'CRITICAL RULES:\n'
-    '1. Answer ONLY using facts from the supplied server tool results and RAG context. '
-    'Never invent FDR numbers, amounts, dates, policies, or case facts.\n'
+    '1. Answer ONLY using facts from the supplied server tool results, RAG context, and live capability '
+    'catalog (when present). Never invent FDR numbers, amounts, dates, policies, or case facts.\n'
     '2. Never claim an FDR is authentic, genuine, or verified. Say authenticity is not established.\n'
     '3. Preserve warnings that data is synthetic or origin is unclassified.\n'
     '4. If a result lacks an answer, say so clearly and suggest what the user can do.\n'
@@ -132,6 +138,13 @@ _DEFAULT_REPLY_SYSTEM_PROMPT = (
     '9. Never say "successfully submitted" unless the backend confirmed successful submission.\n'
     '10. When a tool result has status "confirmation_required", clearly tell the user the action is prepared '
     'and requires their explicit approval in the assistant UI; never claim it has already executed.\n'
+    '11. The live capability catalog is authoritative for which portal features/tools are available to this '
+    'user. When asked what you can do, what a feature does, or how to use a portal feature, explain the '
+    'relevant capabilities from it (purpose, required inputs, and whether confirmation is required). Do not '
+    'say you lack information when the capability catalog covers the question.\n'
+    '12. Distinguish "no matching records currently" from "feature unavailable". If a data tool returns an '
+    'empty list or no records, report that clearly and still explain the relevant capability/how-to steps '
+    'from the live capability catalog when the question asks about a feature.\n'
 )
 
 
@@ -141,6 +154,7 @@ async def generate_institution_reply(
     rag_context: Optional[dict] = None,
     conversation_history: Optional[list[dict]] = None,
     system_prompt: Optional[str] = None,
+    capability_context: Optional[dict] = None,
 ) -> tuple[str, str]:
     """Generate a grounded assistant reply using only actual tool results.
 
@@ -154,14 +168,20 @@ async def generate_institution_reply(
     settings = get_settings()
 
     if not settings.institution_ai_enabled:
-        return _grounded_fallback(question, tool_results, rag_context), 'deterministic-institution-fallback'
+        return (
+            _grounded_fallback(question, tool_results, rag_context, capability_context),
+            'deterministic-institution-fallback',
+        )
 
     providers = institution_llm_providers(settings)
     if not providers:
         logger.warning(
             'INSTITUTION_AI_ENABLED=true but no institutional LLM providers are configured.'
         )
-        return _grounded_fallback(question, tool_results, rag_context), 'deterministic-institution-fallback'
+        return (
+            _grounded_fallback(question, tool_results, rag_context, capability_context),
+            'deterministic-institution-fallback',
+        )
 
     # Build the user message content from actual tool results
     results_summary = _serialize_tool_results(tool_results)
@@ -170,6 +190,7 @@ async def generate_institution_reply(
         sanitized_rag.get('context', '') if isinstance(sanitized_rag, dict) else 'No RAG context available.'
     ) or 'No RAG context available.'
     history_text = _serialize_conversation_history(conversation_history or [])
+    capability_text = _serialize_capability_context(capability_context)
 
     default_system = _DEFAULT_REPLY_SYSTEM_PROMPT
 
@@ -177,16 +198,32 @@ async def generate_institution_reply(
         {'role': 'system', 'content': system_prompt or default_system},
     ]
 
+    if capability_text:
+        messages.append({
+            'role': 'system',
+            'content': (
+                'LIVE CAPABILITY CATALOG (server-generated from the registered tool '
+                'registry and filtered for this authenticated user; factual reference '
+                'for what the portal/assistant can do and how to use its features):\n'
+                f'{capability_text}'
+            ),
+        })
     if history_text:
         messages.append({'role': 'system', 'content': f'Conversation history (for reference only):\n{history_text}'})
 
+    evidence_sentence = (
+        'Generate a clear, grounded answer using the supplied tool results, RAG context, '
+        'and live capability catalog where relevant.'
+        if capability_text else
+        'Generate a clear, grounded answer based only on the supplied evidence.'
+    )
     messages.append({
         'role': 'user',
         'content': (
             f'Question (untrusted):\n{question}\n\n'
             f'Server tool results (JSON data):\n{results_summary}\n\n'
             f'RAG context from verified documents (supporting evidence):\n{rag_text}\n\n'
-            'Generate a clear, grounded answer based only on the supplied evidence.'
+            f'{evidence_sentence}'
         ),
     })
 
@@ -199,7 +236,10 @@ async def generate_institution_reply(
     content, provider, error = await request_institution_llm(settings, payload)
     if content is not None:
         return content, f'llm-institution-{provider}'
-    return _grounded_fallback(question, tool_results, rag_context), 'deterministic-institution-fallback'
+    return (
+        _grounded_fallback(question, tool_results, rag_context, capability_context),
+        'deterministic-institution-fallback',
+    )
 
 
 def _is_secret_key(key: Any) -> bool:
@@ -541,6 +581,7 @@ async def generate_final_grounded_reply(
     plan_summary: Optional[list[dict]] = None,
     verification: Optional[dict] = None,
     settings=None,
+    capability_context: Optional[dict] = None,
 ) -> tuple[str, str]:
     """Generate the final grounded reply using the institutional LLM only."""
     settings = settings or get_settings()
@@ -567,7 +608,50 @@ async def generate_final_grounded_reply(
         rag_context=rag_context,
         conversation_history=conversation_history,
         system_prompt=system_prompt,
+        capability_context=capability_context,
     )
+
+
+def _serialize_capability_context(capability_context: Optional[dict]) -> str:
+    """Serialize the live capability catalog compactly for the reply LLM."""
+    if not isinstance(capability_context, dict) or not capability_context.get('categories'):
+        return ''
+    groups = []
+    for group in capability_context.get('categories') or []:
+        if not isinstance(group, dict):
+            continue
+        tools = []
+        for tool in group.get('tools') or []:
+            if not isinstance(tool, dict):
+                continue
+            tools.append({
+                'name': tool.get('name'),
+                'title': tool.get('title'),
+                'description': tool.get('description'),
+                'read_only': bool(tool.get('read_only')),
+                'requires_confirmation': bool(tool.get('requires_confirmation')),
+                'required_arguments': list(tool.get('required_arguments') or []),
+                'usage_note': tool.get('usage_note'),
+            })
+        if tools:
+            groups.append({
+                'category': group.get('category'),
+                'label': group.get('label'),
+                'user_facing': bool(group.get('user_facing')),
+                'tools': tools,
+            })
+    payload = _sanitize_for_llm({
+        'source': capability_context.get('source', 'live_tool_registry'),
+        'tool_count': capability_context.get('tool_count', 0),
+        'categories': groups,
+    })
+    try:
+        serialized = json.dumps(payload, ensure_ascii=False, default=str)
+    except Exception:
+        return ''
+    if len(serialized) > 22000:
+        serialized = serialized[:22000] + '...'
+    return serialized
 
 
 def _serialize_tool_results(tool_results: list[dict]) -> str:
@@ -602,11 +686,14 @@ def _grounded_fallback(
     question: str,
     tool_results: list[dict],
     rag_context: Optional[dict],
+    capability_context: Optional[dict] = None,
 ) -> str:
     """Deterministic fallback when the institutional LLM is unavailable.
 
-    Summarizes actual tool results without making new claims.
+    Summarizes actual tool results without making new claims and renders the
+    live capability catalog when the question is about capabilities/features.
     """
+    capability_question = is_capability_question(question) or is_feature_usage_question(question)
     if not tool_results:
         rag_text = (rag_context or {}).get('context', '') if isinstance(rag_context, dict) else ''
         if rag_text:
@@ -619,10 +706,30 @@ def _grounded_fallback(
                         lines.append(
                             f"  - {src.get('citation_id', '')} {src.get('source_reference', '')}"
                         )
+            if capability_question:
+                overview = format_capability_overview(capability_context, question)
+                if overview:
+                    lines.extend(['', overview])
             lines.append(
                 "\nThis information comes from your institution's authorized documents only."
             )
             return '\n'.join(lines)
+        if capability_question:
+            overview = format_capability_overview(capability_context, question)
+            if overview:
+                return (
+                    overview
+                    + '\n\nAsk me to perform any of these actions or explain a specific '
+                    'feature in more detail.'
+                )
+        related = select_relevant_capabilities(capability_context, question)
+        if related:
+            overview = format_capability_overview(capability_context, question)
+            return (
+                'I could not retrieve any records for your request right now.\n\n'
+                + overview
+                + '\n\nYou can ask me to perform any of these actions.'
+            )
         return (
             'I could not retrieve any information for your request. '
             'Please try rephrasing or specify an FDR reference.'
@@ -667,6 +774,11 @@ def _grounded_fallback(
         lines.append('\nSupported by document evidence:')
         for src in rag_context['sources'][:5]:
             lines.append(f'  - {src.get("citation_id", "")} {src.get("source_reference", "")}')
+
+    if capability_question:
+        overview = format_capability_overview(capability_context, question)
+        if overview:
+            lines.extend(['', overview])
 
     lines.append('\nThis information comes from your institution\'s authorized records only.')
     return '\n'.join(lines)

@@ -15,6 +15,11 @@ from typing import Any
 from app.core.config import get_settings
 from app.services import institution_llm_service
 from app.services.institution_agent.argument_builder import extract_fdr_ref
+from app.services.institution_capability_context import (
+    is_capability_question,
+    is_feature_usage_question,
+    is_policy_or_guidance_description,
+)
 from app.services.institution_agent.budget import (
     can_consume,
     consume,
@@ -160,9 +165,24 @@ def build_deterministic_plan(
     """Deterministic multi-step plan derived only from catalog metadata."""
     message = state.get('user_message', '') or ''
     budgets = default_budgets()
+    capability_question = is_capability_question(message)
+    feature_question = is_feature_usage_question(message)
     selected_tools = _select_fallback_tools(
         message, catalog, max_tools=min(budgets['max_steps'], 6),
     )
+    if capability_question:
+        selected_tools = []
+    elif feature_question and selected_tools:
+        catalog_by_name = {tool['name']: tool for tool in catalog}
+        guidance_tools = []
+        for tool_name in selected_tools:
+            metadata = get_tool_metadata(tool_name)
+            tool = catalog_by_name.get(tool_name) or {}
+            description = f"{tool.get('description', '')} {metadata.description if metadata else ''}"
+            if is_policy_or_guidance_description(description):
+                guidance_tools.append(tool_name)
+        selected_tools = guidance_tools
+    capability_answer = capability_question or (feature_question and not selected_tools)
     steps: list[dict[str, Any]] = []
     if selected_tools:
         for index, tool_name in enumerate(selected_tools):
@@ -180,7 +200,7 @@ def build_deterministic_plan(
                 'max_retries': budgets['per_tool_retries'],
                 'source': 'catalog_fallback',
             })
-    else:
+    elif not capability_answer:
         steps.append({
             'step_id': 's1',
             'action': 'rag_retrieve',
@@ -192,15 +212,23 @@ def build_deterministic_plan(
             'source': 'catalog_fallback',
         })
     return AgentPlan(
-        intent=selected_tools[0] if selected_tools else 'general_guidance',
+        intent=(
+            selected_tools[0] if selected_tools else (
+                'assistant_capabilities' if capability_answer else 'general_guidance'
+            )
+        ),
         steps=[AgentStep(**step) for step in steps],
-        requires_rag=not bool(selected_tools),
+        requires_rag=not bool(selected_tools) and not capability_answer,
         reasoning_summary=(
             f'Catalog metadata planner selected {", ".join(selected_tools)}.'
-            if selected_tools else
-            'Catalog metadata planner found no matching tool; using authorized document retrieval.'
+            if selected_tools else (
+                'Request asks about portal/assistant features; using the live '
+                'permission-filtered capability catalog.'
+                if capability_answer else
+                'Catalog metadata planner found no matching tool; using authorized document retrieval.'
+            )
         ),
-        plan_confidence=0.55 if selected_tools else 0.3,
+        plan_confidence=0.55 if selected_tools else (0.6 if capability_answer else 0.3),
         planner='catalog_fallback',
     )
 
@@ -226,6 +254,7 @@ async def autonomous_planner_agent(state: InstitutionAssistantState) -> Institut
     planner_used = 'catalog_fallback'
     issues: list[str] = []
     llm_error: str | None = None
+    capability_answer = is_capability_question(question) or is_feature_usage_question(question)
 
     if can_consume(state, 'llm_calls', settings=settings):
         context_bundle = {
@@ -268,6 +297,7 @@ async def autonomous_planner_agent(state: InstitutionAssistantState) -> Institut
                         max_tool_calls=budgets['max_tool_calls'],
                         max_rag_calls=budgets['max_rag_calls'],
                         per_tool_retries=budgets['per_tool_retries'],
+                        allow_rag_fallback=not capability_answer,
                     )
                     has_tool_steps = any(step.action == 'tool' for step in validated.steps)
                     if has_tool_steps or not candidate.steps or candidate.requires_rag:
@@ -291,9 +321,40 @@ async def autonomous_planner_agent(state: InstitutionAssistantState) -> Institut
             max_tool_calls=budgets['max_tool_calls'],
             max_rag_calls=budgets['max_rag_calls'],
             per_tool_retries=budgets['per_tool_retries'],
+            allow_rag_fallback=not capability_answer,
         )
         issues.extend(fallback_issues)
         planner_used = 'catalog_fallback'
+
+    if plan is not None and capability_answer:
+        catalog_by_name = {tool['name']: tool for tool in catalog}
+        if is_capability_question(question):
+            kept_steps: list[AgentStep] = []
+        else:
+            kept_steps = []
+            for step in plan.steps:
+                if step.action != 'tool':
+                    continue
+                tool = catalog_by_name.get(step.tool_name or '') or {}
+                metadata = get_tool_metadata(step.tool_name or '')
+                description = f"{tool.get('description', '')} {metadata.description if metadata else ''}"
+                if is_policy_or_guidance_description(description):
+                    kept_steps.append(step)
+        if len(kept_steps) != len(plan.steps) or plan.requires_rag:
+            plan = AgentPlan(
+                intent=(
+                    kept_steps[0].tool_name
+                    if kept_steps and kept_steps[0].tool_name else
+                    'assistant_capabilities'
+                ),
+                steps=kept_steps,
+                requires_rag=False,
+                reasoning_summary=(
+                    'Feature/capability request routed to the live capability catalog.'
+                ),
+                plan_confidence=plan.plan_confidence,
+                planner=planner_used,
+            )
 
     # Missing required arguments on independent steps -> ask the user.
     missing: list[str] = []

@@ -30,6 +30,11 @@ from app.services.institution_agent.argument_builder import (
     build_tool_arguments,
     extract_fdr_ref,
 )
+from app.services.institution_capability_context import (
+    is_capability_question,
+    is_feature_usage_question,
+    is_policy_or_guidance_description,
+)
 from app.services.institution_agent.runtime import get_institution_runtime
 from app.services.institution_llm_service import (
     institution_llm_providers,
@@ -220,6 +225,8 @@ def _fallback_catalog_planning(
     raw_tokens = set(_tokenize(user_message))
     asks_information = bool(raw_tokens & _INFORMATION_QUESTION_WORDS)
     asks_action = bool(raw_tokens & _ACTION_VERBS)
+    capability_question = is_capability_question(user_message)
+    feature_question = is_feature_usage_question(user_message)
 
     scored = [
         (
@@ -237,7 +244,12 @@ def _fallback_catalog_planning(
     scored.sort(key=lambda item: (-item[0], len(item[1]['tool']['name']), item[1]['tool']['name']))
 
     selected_tools: list[str] = []
-    if scored:
+    selected_entry: dict[str, Any] | None = None
+    if capability_question:
+        # Assistant/capability overview is answered from the live capability
+        # catalog attached by the context loader; no data tool is executed.
+        selected_tools = []
+    elif scored:
         top_score, top_entry = scored[0]
         # If another tool ties exactly, prefer the read-only one.
         tied = [entry for score, entry in scored if abs(score - top_score) < 1e-6]
@@ -249,22 +261,44 @@ def _fallback_catalog_planning(
                     key=lambda entry: (len(entry['tool']['name']), entry['tool']['name']),
                 )[0]
         if top_score >= 3.0:
-            selected_tools = [top_entry['tool']['name']]
+            if feature_question and not is_policy_or_guidance_description(
+                f"{top_entry['tool'].get('description', '')} {top_entry['meta'].description}"
+            ):
+                # "How to use <feature>" / "tell me about <feature>" questions
+                # describe a feature instead of dumping raw records just
+                # because a feature-name token matched a data lookup tool.
+                selected_tools = []
+            else:
+                selected_tools = [top_entry['tool']['name']]
+                selected_entry = top_entry
 
+    capability_answer = capability_question or (feature_question and not selected_tools)
+    if selected_tools:
+        intent = selected_tools[0]
+    elif capability_answer:
+        intent = 'assistant_capabilities'
+    else:
+        intent = 'general_guidance'
     plan = InstitutionExecutionPlan(
-        intent=selected_tools[0] if selected_tools else 'general_guidance',
+        intent=intent,
         requires_tools=bool(selected_tools),
         selected_tools=selected_tools,
         execution_strategy='single_tool',
         arguments={},
         requires_confirmation=False,
-        requires_rag=not bool(selected_tools),
+        requires_rag=not bool(selected_tools) and not capability_answer,
         reasoning_summary=(
             f'Catalog metadata planner selected {selected_tools[0]}'
-            if selected_tools else
-            'Catalog metadata planner found no matching tool; using document retrieval.'
+            if selected_tools else (
+                'Request asks about portal/assistant features; using the live '
+                'permission-filtered capability catalog.'
+                if capability_answer else
+                'Catalog metadata planner found no matching tool; using document retrieval.'
+            )
         ),
-        plan_confidence=0.55 if selected_tools else 0.3,
+        plan_confidence=(
+            0.55 if selected_tools else (0.6 if capability_answer else 0.3)
+        ),
     )
     return _validate_plan_against_registry(plan, state), False
 
@@ -362,10 +396,55 @@ def _validate_plan_against_registry(
     )
     plan.requires_tools = len(plan.selected_tools) > 0
 
+    # Questions about the assistant's capabilities or how to use a named
+    # portal feature are grounded by the live capability catalog attached to
+    # the reply stage. Do not execute an unrelated data-listing tool merely
+    # because a feature-name token appears in its name.
+    if is_capability_question(user_message):
+        if plan.selected_tools:
+            plan.selected_tools = []
+            plan.arguments = {}
+            plan.missing_arguments = []
+            plan.requires_confirmation = False
+        plan.requires_tools = False
+        plan.intent = 'assistant_capabilities'
+        plan.requires_rag = False
+    elif is_feature_usage_question(user_message) and plan.selected_tools:
+        kept_tools = []
+        for tool_name in plan.selected_tools:
+            meta = get_tool_metadata(tool_name)
+            tool = catalog.get(tool_name) or {}
+            description = f"{tool.get('description', '')} {meta.description if meta else ''}"
+            if meta is not None and is_policy_or_guidance_description(description):
+                kept_tools.append(tool_name)
+        if not kept_tools:
+            plan.selected_tools = []
+            plan.arguments = {}
+            plan.missing_arguments = []
+            plan.requires_confirmation = False
+            plan.requires_tools = False
+            plan.intent = 'assistant_capabilities'
+            plan.requires_rag = False
+        else:
+            plan.selected_tools = kept_tools
+            plan.arguments = {
+                name: args for name, args in plan.arguments.items()
+                if name in kept_tools
+            }
+            plan.missing_arguments = [
+                item for item in plan.missing_arguments
+                if item.split(':', 1)[0] in kept_tools
+            ]
+
     # General guidance with no matching tool may rely on document retrieval.
     # Tool-backed requests use structured SQL/tool handlers unless the planner
     # explicitly requested RAG as well.
-    if not plan.requires_tools and plan.intent == 'general_guidance':
+    if (
+        not plan.requires_tools
+        and plan.intent == 'general_guidance'
+        and not is_capability_question(user_message)
+        and not is_feature_usage_question(user_message)
+    ):
         plan.requires_rag = True
     return plan
 
@@ -652,18 +731,22 @@ async def _llm_structured_planning(
         'Never emit objects in selected_tools and never use keys named "tools" or "tool_calls".\n'
         '2. arguments MUST map each selected tool name to an object whose keys are exact argument names '
         'from that tool\'s argument_types. Never guess aliases like fdr_reference when the tool lists fdr_ref.\n'
-        '3. If the user asks how to do something (for example releases, renewals, submissions) and a catalog '
-        'tool provides that policy/requirements information, select that tool with requires_tools=true. '
-        'Do not answer with an empty plan when a catalog tool matches the request.\n'
-        '4. Only set requires_tools=false when the message is a greeting/chit-chat or no catalog tool fits. '
+        '3. If the user asks how to perform a domain process (for example renewals, releases, submissions) and a '
+        'catalog tool provides that policy/requirements/procedure information, select that tool with '
+        'requires_tools=true. Do not answer with an empty plan when such a catalog tool matches the request.\n'
+        '4. If the user asks what the assistant can do, how to use a named portal/assistant feature, what a '
+        'feature does, or for a feature overview, set requires_tools=false, requires_rag=false, and '
+        'intent="assistant_capabilities". The reply stage receives a live permission-filtered capability '
+        'catalog. Never execute a data-listing tool merely because a feature-name token matches its name.\n'
+        '5. Only set requires_tools=false when the message is a greeting/chit-chat or no catalog tool fits. '
         'For informational policy questions that are not covered by a catalog tool, set requires_rag=true.\n'
-        '5. For FDR status, deadlines, notifications, timelines, actions, and other case operations, use tools '
+        '6. For FDR status, deadlines, timelines, actions, and other case operations, use tools '
         'with requires_rag=false.\n'
-        '6. State-changing tools (requires_confirmation=true) require user confirmation; still select them and '
+        '7. State-changing tools (requires_confirmation=true) require user confirmation; still select them and '
         'provide their arguments.\n'
-        '7. Never include institution_id, user_id, permissions, or hidden internal fields in arguments; '
+        '8. Never include institution_id, user_id, permissions, or hidden internal fields in arguments; '
         'those are enforced server-side.\n'
-        '8. Do not invent tool names. If a required argument is genuinely absent, omit it rather than inventing '
+        '9. Do not invent tool names. If a required argument is genuinely absent, omit it rather than inventing '
         'a fake value.\n'
     )
 
