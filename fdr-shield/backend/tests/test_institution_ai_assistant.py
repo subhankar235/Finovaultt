@@ -314,6 +314,243 @@ def test_generate_institution_reply_no_fabrication():
     assert 'FDR-999' in reply or 'not found' in reply.lower()
 
 
+def test_request_scope_classification_and_live_catalog_fallbacks():
+    """Conversational fallbacks classify scope honestly and use live capabilities."""
+    from types import SimpleNamespace
+    from app.services.institution_conversation_guidance import (
+        CATEGORY_AMBIGUOUS,
+        CATEGORY_CAPABILITY,
+        CATEGORY_GREETING,
+        CATEGORY_IN_DOMAIN,
+        CATEGORY_OUT_OF_SCOPE,
+        CATEGORY_RELATED_UNSUPPORTED_OPERATION,
+        CATEGORY_UNAUTHORIZED,
+        CATEGORY_UNSUPPORTED_EXTERNAL_ACTION,
+        build_guidance_reply,
+        classify_request_scope,
+    )
+
+    actor = SimpleNamespace(id=1, role='institution', institution_id=10, is_active=True)
+    catalog = {
+        'categories': [{
+            'category': 'a',
+            'label': 'FDR and Case Information',
+            'user_facing': True,
+            'tools': [{
+                'name': 'custom_audit_digest',
+                'title': 'Audit Digest',
+                'description': 'Generate a custom audit digest for the caller institution.',
+            }],
+        }],
+        'tool_count': 1,
+    }
+
+    expected = {
+        'Hey, how are you?': (CATEGORY_GREETING, ''),
+        'How do I write a Python function?': (CATEGORY_OUT_OF_SCOPE, ''),
+        'Book a flight to Delhi for tomorrow': (CATEGORY_UNSUPPORTED_EXTERNAL_ACTION, ''),
+        'Modify an official bank record': (CATEGORY_RELATED_UNSUPPORTED_OPERATION, ''),
+        'Show me FDRs from another institution': (CATEGORY_UNAUTHORIZED, 'cross_institution'),
+        'Approve FDR-2026-001': (CATEGORY_UNAUTHORIZED, 'role_restricted'),
+        'Run execute institution tool': (CATEGORY_UNAUTHORIZED, 'restricted_tool'),
+        'Check my document.': (CATEGORY_AMBIGUOUS, ''),
+        'What is the status of FDR-2026-001?': (CATEGORY_IN_DOMAIN, ''),
+        'What can you do for me?': (CATEGORY_CAPABILITY, ''),
+    }
+    for message, (category, reason) in expected.items():
+        scope = classify_request_scope(message, actor_user=actor)
+        assert scope['category'] == category, (message, scope)
+        if reason:
+            assert scope['reason'] == reason, (message, scope)
+
+    greeting = build_guidance_reply(CATEGORY_GREETING, 'Hey, how are you?', catalog)
+    assert 'doing well' in greeting.lower()
+    assert 'custom audit digest' in greeting.lower()
+
+    out_of_scope = build_guidance_reply(
+        CATEGORY_OUT_OF_SCOPE, 'How do I write a Python function?', catalog,
+    )
+    assert 'cannot help' in out_of_scope.lower()
+    assert 'outside the aicte fdr portal' in out_of_scope.lower()
+    assert 'custom audit digest' in out_of_scope.lower()
+    assert 'could not retrieve' not in out_of_scope.lower()
+
+    external = build_guidance_reply(
+        CATEGORY_UNSUPPORTED_EXTERNAL_ACTION,
+        'Book a flight to Delhi for tomorrow',
+        catalog,
+    )
+    assert 'cannot help' in external.lower()
+    assert 'external' in external.lower()
+    assert 'successfully booked' not in external.lower()
+
+    related = build_guidance_reply(
+        CATEGORY_RELATED_UNSUPPORTED_OPERATION, 'Modify an official bank record', catalog,
+    )
+    assert 'does not support' in related.lower()
+    assert 'official bank records' in related.lower()
+    assert 'supported request' in related.lower()
+
+    cross = build_guidance_reply(
+        CATEGORY_UNAUTHORIZED,
+        'Show me FDRs from another institution',
+        catalog,
+        reason='cross_institution',
+    )
+    assert 'another institution' in cross.lower()
+    assert 'not performed' in cross.lower()
+
+    role_denied = build_guidance_reply(
+        CATEGORY_UNAUTHORIZED,
+        'Approve FDR-2026-001',
+        catalog,
+        reason='role_restricted',
+    )
+    assert 'not permitted' in role_denied.lower()
+    assert 'not performed' in role_denied.lower()
+
+    restricted_tool = build_guidance_reply(
+        CATEGORY_UNAUTHORIZED,
+        'Run execute institution tool',
+        catalog,
+        reason='restricted_tool',
+    )
+    assert 'elevated portal permission' in restricted_tool.lower()
+    assert 'not performed' in restricted_tool.lower()
+
+    ambiguous = build_guidance_reply(CATEGORY_AMBIGUOUS, 'Check my document.', catalog)
+    assert 'more detail' in ambiguous.lower()
+    assert 'fdr reference' in ambiguous.lower()
+    assert 'could not retrieve' not in ambiguous.lower()
+
+
+def test_generate_institution_reply_failures_and_missing_info_are_honest(monkeypatch):
+    """Fallback never fabricates success or leaks internal backend details."""
+    from app.services import institution_llm_service
+
+    monkeypatch.setattr(institution_llm_service, 'institution_llm_providers', lambda settings: [])
+
+    async def run():
+        failed_reply, failed_source = await generate_institution_reply(
+            question='Submit a correction for FDR-2026-001 because the amount is wrong',
+            tool_results=[{
+                'tool_name': 'submit_correction',
+                'success': False,
+                'status': 'execution_failed',
+                'data': {},
+                'error': 'internal socket 10.0.0.5:5432 refused',
+            }],
+            request_scope={'category': 'in_domain', 'reason': ''},
+        )
+        denied_reply, _ = await generate_institution_reply(
+            question='Approve FDR-2026-001',
+            tool_results=[{
+                'tool_name': 'approve_fdr',
+                'success': False,
+                'status': 'unauthorized',
+                'data': {},
+                'error': 'User lacks required permission: institution:execute',
+            }],
+            request_scope={'category': 'in_domain', 'reason': ''},
+        )
+        missing_reply, _ = await generate_institution_reply(
+            question="What's the status of my FDR?",
+            tool_results=[],
+            request_scope={'category': 'in_domain', 'reason': ''},
+            missing_information=['get_case_state:fdr_ref'],
+        )
+        return failed_reply, failed_source, denied_reply, missing_reply
+
+    failed_reply, failed_source, denied_reply, missing_reply = _run(run())
+    assert failed_source == 'deterministic-institution-fallback'
+    assert "couldn't complete" in failed_reply.lower()
+    assert 'no changes were made' in failed_reply.lower()
+    assert 'successfully' not in failed_reply.lower()
+    assert '10.0.0.5' not in failed_reply
+    assert 'execution_failed' not in failed_reply.lower()
+    assert 'submit_correction' not in failed_reply.lower()
+    assert 'here is what i found' not in failed_reply.lower()
+
+    assert 'permission' in denied_reply.lower()
+    assert 'not performed' in denied_reply.lower()
+    assert 'institution:execute' not in denied_reply
+    assert 'tool' not in denied_reply.lower()
+
+    assert 'Please provide the missing information' in missing_reply
+    assert 'FDR Ref' in missing_reply
+    assert 'FDR-2026' not in missing_reply
+
+
+def test_generate_institution_reply_scrubs_internal_leaks(monkeypatch):
+    """LLM replies never expose tool/agent/JSON/provider/status internals."""
+    from app.services import institution_llm_service
+
+    async def leaky_llm(settings, payload):
+        return (
+            'FDR-2026-001 is currently accepted. (get_case_state returned '
+            '{"tool_name":"get_case_state","status":"completed"})\n'
+            'tool_name: get_case_state\n'
+            'Trace ID: abc-123\n'
+            'I used the get_case_state tool to check it for you.',
+            'stub-provider',
+            None,
+        )
+
+    monkeypatch.setattr(institution_llm_service, 'institution_llm_providers', lambda settings: [('stub', 'http://x', 'k', 'm')])
+    monkeypatch.setattr(institution_llm_service, 'request_institution_llm', leaky_llm)
+
+    async def run():
+        return await generate_institution_reply(
+            question='What is the status of FDR-2026-001?',
+            tool_results=[{
+                'tool_name': 'get_case_state',
+                'success': True,
+                'status': 'completed',
+                'data': {'fdr_number': 'FDR-2026-001', 'lifecycle_state': 'accepted'},
+            }],
+        )
+
+    reply, source = _run(run())
+    assert source == 'llm-institution-stub-provider'
+    assert 'FDR-2026-001 is currently accepted' in reply
+    for forbidden in (
+        'get_case_state', 'tool_name', '"status"', 'completed',
+        'Trace ID', 'abc-123', 'stub-provider', 'llm-institution',
+    ):
+        assert forbidden not in reply, (forbidden, reply)
+    assert 'tool' not in reply.lower()
+
+
+def test_fallback_reply_shows_only_human_result_fields():
+    from app.services.institution_conversation_guidance import sanitize_user_facing_reply
+    from app.services.institution_llm_service import _grounded_fallback
+
+    result = {
+        'tool_name': 'get_case_state',
+        'success': True,
+        'status': 'completed',
+        'data': {
+            'fdr_number': 'FDR-2026-001',
+            'bank_name': 'State Bank',
+            'amount': 500000,
+            'lifecycle_state': 'accepted',
+            'is_synthetic': False,
+        },
+    }
+    reply = sanitize_user_facing_reply(
+        _grounded_fallback('What is the status of FDR-2026-001?', [result], None)
+    )
+    assert 'FDR-2026-001' in reply
+    assert 'State Bank' in reply
+    assert 'FDR number' in reply
+    assert 'accepted' in reply
+    for forbidden in (
+        'get_case_state', 'tool_name', 'tool_results', 'lifecycle_state',
+        'is_synthetic', 'success', 'status":',
+    ):
+        assert forbidden not in reply.lower(), (forbidden, reply)
+
+
 # ---------------------------------------------------------------------------
 # LangGraph Tests
 # ---------------------------------------------------------------------------

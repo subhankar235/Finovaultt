@@ -1,5 +1,4 @@
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
+import MarkdownContent from './MarkdownContent';
 
 const technical = /(traceback|validationerror:|importerror:|error executing tool|sqlalchemy|connection refused|internal server error)/i;
 const sensitiveKey = /(password|secret|token|api[_-]?key|credential|connection[_-]?string|authorization[_-]?header)/i;
@@ -30,14 +29,15 @@ export default function AIResponseRenderer({ content, data, className = '' }) {
     const summary = safeMessage(body.summary || body.answer || body.message || '');
     const title = body.title || body.response_type?.replaceAll('_', ' ');
     const metrics = body.metrics && typeof body.metrics === 'object' ? Object.entries(body.metrics) : [];
-    if (records) return <section className={`ai-response ${className}`}>{title && <h3 className="mb-1 font-semibold capitalize text-slate-900">{title}</h3>}{summary && <div className="prose prose-sm max-w-none"><ReactMarkdown remarkPlugins={[remarkGfm]}>{summary}</ReactMarkdown></div>}{body.total_count != null && <p className="mt-2 text-xs text-slate-500">{body.total_count} records</p>}<Records records={records}/></section>;
-    if (summary || title || metrics.length) return <section className={`ai-response ${className}`}>{title && <h3 className="mb-1 font-semibold capitalize text-slate-900">{title}</h3>}{summary && <div className="prose prose-sm max-w-none"><ReactMarkdown remarkPlugins={[remarkGfm]}>{summary}</ReactMarkdown></div>}{metrics.length > 0 && <dl className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">{metrics.map(([key, value]) => <div className="rounded-lg border bg-white p-3" key={key}><dt className="text-xs capitalize text-slate-500">{key.replaceAll('_', ' ')}</dt><dd className="mt-1 font-semibold">{String(value)}</dd></div>)}</dl>}</section>;
-    return <p className={`text-sm text-slate-600 ${className}`}>Structured result received. Open execution details to inspect available evidence.</p>;
+    if (records) return <section className={`ai-response ${className}`}>{title && <h3 className="mb-1 font-semibold capitalize text-slate-900">{title}</h3>}{summary && <MarkdownContent className="text-sm">{summary}</MarkdownContent>}{body.total_count != null && <p className="mt-2 text-xs text-slate-500">{body.total_count} records</p>}<Records records={records}/></section>;
+    if (summary || title || metrics.length) return <section className={`ai-response ${className}`}>{title && <h3 className="mb-1 font-semibold capitalize text-slate-900">{title}</h3>}{summary && <MarkdownContent className="text-sm">{summary}</MarkdownContent>}{metrics.length > 0 && <dl className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">{metrics.map(([key, value]) => <div className="rounded-lg border bg-white p-3" key={key}><dt className="text-xs capitalize text-slate-500">{key.replaceAll('_', ' ')}</dt><dd className="mt-1 font-semibold">{String(value)}</dd></div>)}</dl>}</section>;
+    return <p className={`text-sm text-slate-600 ${className}`}>No summary is available for this result.</p>;
   }
   const rawText = String(body).trim();
+  if (!rawText) return null;
   if (/^[\[{]/.test(rawText)) {
     try { return <AIResponseRenderer data={JSON.parse(rawText)} className={className}/>; } catch { /* Preserve invalid/custom prose as text. */ }
   }
   const text = safeMessage(String(body));
-  return <div className={`ai-response prose prose-sm max-w-none break-words text-slate-800 ${className}`}><ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown></div>;
+  return <MarkdownContent className={`ai-response text-slate-800 ${className}`}>{text}</MarkdownContent>;
 }

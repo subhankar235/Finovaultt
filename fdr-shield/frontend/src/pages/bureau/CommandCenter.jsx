@@ -1,10 +1,12 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { client } from '../../api/client';
 import { useAuthStore } from '../../store/authStore';
 import AIResponseRenderer from '../../components/command/AIResponseRenderer';
+import AnswerSkeleton from '../../components/command/AnswerSkeleton';
 import PremiumResponseRenderer from '../../components/command/PremiumResponseRenderer';
+import { cleanReply, commandStatusMessage, isCanceledRequest, userFacingError } from '../../utils/assistantMessages';
 import ExecutionGraph from '../../components/command/ExecutionGraph';
 import AgentMemoryPanel from '../../components/command/AgentMemoryPanel';
 import EmailNotificationSettings from '../../components/notifications/EmailNotificationSettings';
@@ -61,6 +63,9 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
   const qc = useQueryClient();
   const userId=useAuthStore(state=>state.user?.id);
   const [conversationId]=useState(()=>getConversationId(userId));
+  const interpretAbortRef = useRef(null);
+  const interpretInFlightRef = useRef(false);
+  useEffect(() => () => { interpretAbortRef.current?.abort?.(); }, []);
 
   useEffect(() => {
     if (!progress?.queued || !['confirmed', 'running'].includes(progress.status)) return undefined;
@@ -86,7 +91,7 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
     if(!history.data)return;
     const persisted=[...history.data].reverse().map(item=>({
       question:item.raw_command,
-      reply:item.mode==='chat'?item.assistant_reply:(item.result_summary||`Request status: ${item.status}.`),
+      reply:item.mode==='chat'?cleanReply(item.assistant_reply):(item.result_summary||commandStatusMessage(item.status)),
       interpreter:item.interpreter,
       mode:item.mode,
       commandId:item.id,
@@ -102,14 +107,35 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
     });
   },[history.data]);
 
+  const matchesPending = (message, variables) => message.mode === 'pending' && (
+    (variables.localId && message.localId === variables.localId)
+    || (!variables.localId && message.question === variables.text)
+  );
+
   const interpret = useMutation({
-    mutationFn: (body) => client.post('/commands/interpret', body),
+    mutationFn: (variables) => {
+      const controller = variables.controller || new AbortController();
+      interpretAbortRef.current = controller;
+      if (controller.signal.aborted) {
+        const canceled = new Error('Request canceled');
+        canceled.name = 'CanceledError';
+        canceled.code = 'ERR_CANCELED';
+        return Promise.reject(canceled);
+      }
+      return client.post('/commands/interpret', {
+        text: variables.text,
+        idempotency_key: variables.idempotency_key,
+        conversation_id: variables.conversation_id,
+      }, { signal: controller.signal }).finally(() => {
+        if (interpretAbortRef.current === controller) interpretAbortRef.current = null;
+      });
+    },
     onSuccess: ({ data }, variables) => {
       if (data.mode === 'chat') {
         setChatMessages((messages) => {
-          const pendingIndex=messages.findLastIndex(message=>message.mode==='pending'&&message.question===variables.text);
-          const reply={question:variables.text,reply:data.reply,interpreter:data.interpreter,
-            mode:'chat',commandId:data.message_id};
+          const pendingIndex=messages.findLastIndex(message=>matchesPending(message,variables));
+          const reply={question:variables.text,reply:cleanReply(data.reply),interpreter:data.interpreter,
+            mode:'chat',commandId:data.message_id,localId:variables.localId};
           if(pendingIndex<0)return [...messages,reply];
           const next=[...messages];next[pendingIndex]=reply;return next;
         });
@@ -118,6 +144,9 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
         setProgress(null);
         return;
       }
+      // Action requests move to the operational execution panel; never leave
+      // their conversational placeholder pending as a stuck skeleton.
+      setChatMessages((messages) => messages.filter((message) => !matchesPending(message, variables)));
       setActive(data);
       setProgress(data.command_id ? {
         command_id: data.command_id,
@@ -131,10 +160,21 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
       } : null);
       qc.invalidateQueries({ queryKey: ['command-history',conversationId] });
     },
-    onError:(_error,variables)=>setChatMessages(messages=>messages.map(message=>
-      message.mode==='pending'&&message.question===variables.text
-        ? {...message,mode:'failed',reply:'The request could not be processed. Check the error above and retry.'}
-        : message)),
+    onError:(error,variables)=>{
+      if (isCanceledRequest(error)) {
+        setChatMessages((messages) => messages.filter((message) => !matchesPending(message, variables)));
+        return;
+      }
+      const message = userFacingError(error, 'That request could not be processed. Please try rephrasing it or try again.');
+      setChatMessages((messages) => messages.map((entry) => (
+        matchesPending(entry, variables)
+          ? {...entry, mode:'failed', reply:message}
+          : entry
+      )));
+    },
+    onSettled: () => {
+      interpretInFlightRef.current = false;
+    },
   });
 
   const confirm = useMutation({
@@ -230,13 +270,36 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
 
   function submit(e) {
     e.preventDefault();
+    if (interpretInFlightRef.current || interpret.isPending) return;
     const request=text.trim();
     if(!request)return;
+    interpretInFlightRef.current = true;
+    const localId = crypto.randomUUID();
+    const controller = new AbortController();
+    interpretAbortRef.current = controller;
     setActive(null);
     setProgress(null);
-    setChatMessages(messages=>[...messages,{question:request,reply:'',mode:'pending'}]);
+    setChatMessages(messages=>[...messages,{localId,question:request,reply:'',mode:'pending'}]);
     setText('');
-    interpret.mutate({text:request,idempotency_key:crypto.randomUUID(),conversation_id:conversationId});
+    interpret.mutate({text:request,idempotency_key:crypto.randomUUID(),conversation_id:conversationId,localId,controller});
+  }
+
+  function retryMessage(question, localId) {
+    if (interpretInFlightRef.current || interpret.isPending) return;
+    interpretInFlightRef.current = true;
+    const retryId = crypto.randomUUID();
+    const controller = new AbortController();
+    interpretAbortRef.current = controller;
+    setChatMessages((messages) => messages.map((message) => (
+      (localId ? message.localId === localId : (message.mode === 'failed' && message.question === question))
+        ? { ...message, localId: retryId, mode: 'pending', reply: '' }
+        : message
+    )));
+    interpret.mutate({ text: question, idempotency_key: crypto.randomUUID(), conversation_id: conversationId, localId: retryId, controller });
+  }
+
+  function cancelInterpret() {
+    interpretAbortRef.current?.abort?.();
   }
 
   // Parse Step 9.4 plan contract: [{step, tool, resolved_targets, effect_summary, requires_confirmation}]
@@ -309,16 +372,19 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
             disabled={interpret.isPending}
             className="rounded-lg bg-indigo-700 px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-indigo-800 disabled:opacity-50"
           >
-            {interpret.isPending ? 'Thinking…' : 'Send'}
+            {interpret.isPending ? 'Preparing…' : 'Send'}
           </button>
+          {interpret.isPending && (
+            <button
+              type="button"
+              onClick={cancelInterpret}
+              aria-label="Stop response"
+              className="rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              Stop
+            </button>
+          )}
         </div>
-        {interpret.isError && (
-          <p role="alert" className="mt-3 text-sm text-red-700">
-            {interpret.error?.response?.data?.error?.message ||
-              interpret.error?.response?.data?.detail ||
-              'Command is unsupported or no authorized target was found.'}
-          </p>
-        )}
       </form>
 
       <AgentMemoryPanel commandId={progress?.command_id} />
@@ -328,10 +394,23 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
       {visibleChatMessages.length > 0 && (
         <section className="mt-5 space-y-3" aria-label="Assistant conversation" aria-live="polite">
           {visibleChatMessages.map((message, index) => (
-            <article key={`${index}-${message.question}`} className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+            <article key={message.localId || message.commandId || `${index}-${message.question}`} className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
               <p className="text-sm font-semibold text-slate-700">{message.question}</p>
-              {message.reply && <AIResponseRenderer content={`Assistant: ${message.reply}`} className="mt-3"/>}
-              {!message.reply && <p className="mt-3 text-sm text-slate-500">Preparing the authorized response…</p>}
+              {message.mode === 'pending' && !message.reply && <AnswerSkeleton className="mt-3" />}
+              {message.mode === 'chat' && message.reply && <AIResponseRenderer content={`Assistant: ${message.reply}`} className="mt-3"/>}
+              {message.mode === 'failed' && (
+                <div role="alert" className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900">
+                  <span>{message.reply || 'That request could not be completed. Please try again.'}</span>
+                  <button
+                    type="button"
+                    onClick={() => retryMessage(message.question, message.localId)}
+                    disabled={interpret.isPending}
+                    className="rounded-lg border border-rose-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-rose-900 hover:bg-rose-100 disabled:opacity-50"
+                  >
+                    Try again
+                  </button>
+                </div>
+              )}
             </article>
           ))}
         </section>
@@ -423,8 +502,7 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
 
           {confirm.isError && (
             <p role="alert" className="mt-3 text-sm text-red-700">
-              {confirm.error?.response?.data?.error?.message ||
-                'Plan became stale or was rejected. Rebuild the plan before retrying.'}
+              {userFacingError(confirm.error, 'This plan is no longer current or could not be confirmed. Please build it again and retry.')}
             </p>
           )}
         </article>
@@ -692,8 +770,7 @@ export default function CommandCenter({ adminMode = false, portalLabel }) {
 
           {cancel.isError && (
             <p role="alert" className="mt-3 text-sm text-red-700">
-              {cancel.error?.response?.data?.error?.message ||
-                'Command execution could not be cancelled.'}
+              {userFacingError(cancel.error, 'The command could not be cancelled. Please try again.')}
             </p>
           )}
         </article>

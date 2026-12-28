@@ -142,9 +142,10 @@ configuration (Groq API key, model, provider routing) and its own tool registry.
 - `app/services/institution_agent/memory_conversation.py` — Agent 6: conversation history + follow-up refs.
 - `app/services/institution_agent/graph.py` — LangGraph StateGraph assembly and execution.
 - `app/services/institution_assistant_service.py` — POST /institution/assistant/messages handler (rewritten to use LangGraph).
+- `app/services/institution_conversation_guidance.py` — Scope classification and context-aware fallback guidance (greeting, out-of-scope, unsupported external action, related-but-unsupported operation, unauthorized, ambiguous, capability, in-domain). Suggestions are rendered only from the live permission-filtered capability catalog.
 - `app/api/v1/institutions.py` — Updated assistant messages endpoint with conversation_id support.
 - `app/schemas/institution.py` — Updated AssistantMessageRequest/Response with new fields.
-- `tests/test_institution_ai_assistant.py` — 23 tests covering registry, dispatcher, LLM, graph, isolation.
+- `tests/test_institution_ai_assistant.py` — Tests covering registry, dispatcher, LLM, graph, isolation, and scope-aware fallback behavior.
 
 **Bounded autonomy additions (Phase 10+, additive to section 4.2 contracts):**
 - `app/models/agent_run.py` and migration `0042_institution_agent_runs` add
@@ -188,6 +189,23 @@ configuration (Groq API key, model, provider routing) and its own tool registry.
   loop detection, verifier/replan/ask-user, confirmation pause/resume/cancel,
   cross-tenant denial, RAG refinement/citations, LLM sanitization, migrations,
   API route ordering and audit chains.
+- Scope-aware conversational handling adds an optional `request_scope` field to
+  the LangGraph state (additive; section 4.2 contracts unchanged). The
+  supervisor routes greetings, unrelated requests, unsupported external
+  actions, related-but-unsupported operations, unauthorized/cross-institution
+  requests, and ambiguous requests directly to `memory_conversation` as
+  `simple_query` with `requires_tools=false` and `requires_rag=false`, so no
+  tools or document retrieval run for those turns. Supported FDR operations,
+  policy/guidance questions, capability questions, RAG questions, confirmation
+  flows, and missing-argument flows retain their existing paths. LLM reply
+  prompts and deterministic fallbacks receive the server-classified scope, use
+  the live permission-filtered capability catalog for suggestions, ask for
+  missing fields in plain language, and report unauthorized or failed tool
+  results honestly without inventing success or exposing raw backend errors.
+  User-facing replies are post-processed to contain only the final result:
+  tool/function names, code identifiers, JSON payloads, agent/planner steps,
+  status codes, model/provider names, and technical error text are stripped.
+  The UI renders only the reply text and never displays tool/agent metadata.
 
 **Key design:**
 - Dedicated `INSTITUTION_AI_ENABLED`, `INSTITUTION_GROQ_API_KEY`, `INSTITUTION_GROQ_MODEL`, etc.

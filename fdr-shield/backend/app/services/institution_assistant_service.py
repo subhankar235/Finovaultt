@@ -39,6 +39,10 @@ from app.services.institution_agent.graph import run_institution_assistant_graph
 from app.services.institution_agent import run_store
 from app.services.institution_agent.budget import default_budgets, default_usage
 from app.services.institution_agent.state import InstitutionAssistantState
+from app.services.institution_conversation_guidance import (
+    append_missing_information_note,
+    sanitize_user_facing_reply,
+)
 from app.services import institution_llm_service
 from app.services.institution_llm_service import generate_institution_reply
 from app.services.institution_tools import dispatch
@@ -330,6 +334,8 @@ def enforce_guardrails(text: str) -> str:
         flags=re.I
     )
 
+    # Guardrail 4: Never expose internal mechanics (tool/agent/API/JSON/etc.).
+    out = sanitize_user_facing_reply(out)
     return out
 
 
@@ -539,6 +545,7 @@ async def _process_confirmation_message(
         requires_confirmation = execution_status == 'awaiting_confirmation'
         next_action = _next_action_from_results(tool_results)
         rag_context = _rag_context_from_state(final_state)
+        missing_information = list(final_state.get('missing_information') or [])
         plan_summary_for_reply = run_store.plan_step_summaries(
             final_state.get('agent_plan') or []
         )
@@ -552,6 +559,8 @@ async def _process_confirmation_message(
                 verification=final_state.get('verification') or None,
                 settings=settings,
                 capability_context=final_state.get('capability_catalog') or None,
+                request_scope=final_state.get('request_scope') or None,
+                missing_information=missing_information or None,
             )
         except Exception:
             logger.warning('Final grounded reply generation failed on resume.', exc_info=True)
@@ -561,16 +570,12 @@ async def _process_confirmation_message(
                 rag_context=rag_context,
                 conversation_history=final_state.get('conversation_history') or [],
                 capability_context=final_state.get('capability_catalog') or None,
+                request_scope=final_state.get('request_scope') or None,
+                missing_information=missing_information or None,
             )
         reply = enforce_guardrails(reply)
-        missing_information = list(final_state.get('missing_information') or [])
         if missing_information and not requires_confirmation:
-            reply = (
-                reply.rstrip()
-                + '\n\nPlease provide the missing information: '
-                + ', '.join(missing_information)
-                + '.'
-            )
+            reply = append_missing_information_note(reply, missing_information)
         final_state['final_answer'] = reply
     else:
         # --- Legacy single-tool confirmation path (unchanged semantics) ---
@@ -891,6 +896,8 @@ async def process_institution_message(
                 verification=final_state.get('verification') or None,
                 settings=settings,
                 capability_context=final_state.get('capability_catalog') or None,
+                request_scope=final_state.get('request_scope') or None,
+                missing_information=missing_information or None,
             )
         except Exception:
             logger.warning('Final grounded reply generation failed.', exc_info=True)
@@ -900,6 +907,8 @@ async def process_institution_message(
                 rag_context=rag_context,
                 conversation_history=final_state.get('conversation_history', []),
                 capability_context=final_state.get('capability_catalog') or None,
+                request_scope=final_state.get('request_scope') or None,
+                missing_information=missing_information or None,
             )
     else:
         reply, source_tag = await generate_institution_reply(
@@ -908,18 +917,15 @@ async def process_institution_message(
             rag_context=rag_context,
             conversation_history=final_state.get('conversation_history', []),
             capability_context=final_state.get('capability_catalog') or None,
+            request_scope=final_state.get('request_scope') or None,
+            missing_information=missing_information or None,
         )
 
     # Apply guardrails
     reply = enforce_guardrails(reply)
 
     if missing_information and not requires_confirmation:
-        reply = (
-            reply.rstrip()
-            + '\n\nPlease provide the missing information: '
-            + ', '.join(missing_information)
-            + '.'
-        )
+        reply = append_missing_information_note(reply, missing_information)
 
     next_action = _next_action_from_results(tool_results)
 
