@@ -21,7 +21,7 @@ NODES = {
     'extract_document': NodeDefinition('extract_document', 'pure', timeout_seconds=180),
     'validate_fields': NodeDefinition('validate_fields', 'pure'),
     'detect_discrepancies': NodeDefinition('detect_discrepancies', 'pure'),
-    'verify_bank': NodeDefinition('verify_bank', 'idempotent_effect', timeout_seconds=30),
+    'verify_bank': NodeDefinition('verify_bank', 'idempotent_effect', timeout_seconds=60),
     'evaluate_policy': NodeDefinition('evaluate_policy', 'pure'),
     'persist_result': NodeDefinition('persist_result', 'idempotent_effect'),
     'route_case': NodeDefinition('route_case', 'idempotent_effect'),

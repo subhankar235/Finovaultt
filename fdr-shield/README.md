@@ -77,6 +77,7 @@ flowchart LR
 
 - **Sessions** live in PostgreSQL (rotating refresh tokens). Redis is *not* the auth session store.
 - **Structured FDR case data** is retrieved with SQL. Vector/RAG search is used only for policy/document evidence in the Institutional AI Assistant, always scoped by tenant.
+- Expensive endpoint limits use Redis atomically when available. During a Redis outage, the bounded fallback is per backend process/worker and is **not** a globally distributed limit; `/health/redis` reports Redis availability.
 
 ## Quick start (Docker Compose)
 
@@ -106,9 +107,10 @@ DATABASE_URL=postgresql+asyncpg://YOUR_DB_USER:YOUR_DB_PASSWORD@127.0.0.1:5434/f
 ```
 
 Run `python scripts/check_database.py` from `backend` before starting Uvicorn.
-It reports DNS, TCP, direct asyncpg and SQLAlchemy checks without printing the
-connection string or password. Production PostgreSQL URLs should use the
-provider's real hostname and SSL settings, such as `?ssl=require`.
+The diagnostic uses the same settings source as FastAPI and Alembic; it reports
+DNS, TCP, direct asyncpg and SQLAlchemy checks without printing the connection
+string or password. Production PostgreSQL URLs should use the provider's real
+hostname and SSL settings, such as `?ssl=require`.
 
 ## Service URLs
 
@@ -427,7 +429,14 @@ query is retried only within `INSTITUTION_AGENT_MAX_RAG_CALLS`; if no evidence
 is available and the retrieval budget is exhausted, the run fails rather than
 claiming unsupported policy facts.
 
-Apply migrations after deploying: `python -m alembic upgrade head`.
+Migrations must run **before** the new API version receives traffic. Locally,
+from `backend`, run `python -m alembic upgrade head`. On Render, configure the
+backend service's Pre-Deploy Command as `python -m alembic upgrade head` (with
+the same production environment variables and database URL as the web service).
+`/health/ready` checks the required assistant tables as well as basic database
+connectivity, so a missing migration is reported as `schema_outdated` instead
+of appearing healthy. Do not use `alembic stamp` to bypass unapplied schema
+changes.
 
 ## OCR
 
@@ -470,11 +479,21 @@ Docs: [Get started](https://neon.com/docs/storage/get-started) · [S3 compatibil
 
 Demo seeding is blocked outside dev/test. For a clean production database:
 
-1. Migrate: `python -m alembic upgrade head`.
-2. Configure unique secrets and set `APP_ENV=prod`, `COOKIE_SECURE=true`, `MFA_ENCRYPTION_KEY`, `FRONTEND_ORIGIN` and matching `CORS_ORIGINS` (behind HTTPS).
-3. Create the first admin **once**, with `INITIAL_ADMIN_EMAIL` and `INITIAL_ADMIN_PASSWORD` set: `python -m scripts.create_admin`. Then **remove the password** from the environment.
-   - *Alternative:* set `SUPER_ADMIN_SETUP_SECRET` and use `/super-admin/setup`. It closes permanently once an Admin/Super Admin exists, cannot create additional ones, and shares the same DB lock as the CLI. Remove the secret afterwards.
-4. The bootstrap admin must change the initial password on first sign-in.
+1. Set `APP_ENV=prod` and configure production `DATABASE_URL` in the host's
+   environment.
+2. Configure the Render Pre-Deploy Command as `python -m alembic upgrade head`;
+   it must use the same `DATABASE_URL` as the API service and finish before
+   traffic is routed to the new release.
+3. Configure unique secrets, `COOKIE_SECURE=true`, `MFA_ENCRYPTION_KEY`,
+   `FRONTEND_ORIGIN` and matching `CORS_ORIGINS` (behind HTTPS).
+4. Create the first admin **once**, with `INITIAL_ADMIN_EMAIL` and
+   `INITIAL_ADMIN_PASSWORD` set: `python -m scripts.create_admin`. Then
+   **remove the password** from the environment.
+   - *Alternative:* set `SUPER_ADMIN_SETUP_SECRET` and use `/super-admin/setup`.
+     It closes permanently once an Admin/Super Admin exists, cannot create
+     additional ones, and shares the same DB lock as the CLI. Remove the secret
+     afterwards.
+5. The bootstrap admin must change the initial password on first sign-in.
 
 ## No-Docker Windows demo
 
