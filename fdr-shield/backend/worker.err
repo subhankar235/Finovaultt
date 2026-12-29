@@ -1,0 +1,870 @@
+[2026-12-29 04:16:11,219: WARNING/MainProcess] 
+Setting ssl_cert_reqs=CERT_NONE when connecting to redis means that celery will not validate the identity of the redis broker when connecting. This leaves you vulnerable to man in the middle attacks.
+
+[2026-12-29 04:16:13,533: INFO/MainProcess] Connected to rediss://red-dcdhvletlv9c73faoieg:**@singapore-keyvalue.render.com:6379/0
+[2026-12-29 04:16:18,481: INFO/MainProcess] mingle: searching for neighbors
+[2026-12-29 04:16:23,497: INFO/MainProcess] mingle: all alone
+[2026-12-29 04:16:28,515: INFO/MainProcess] celery@LAPTOP-J0E0PMPE ready.
+[2026-12-29 04:16:28,659: INFO/MainProcess] Task app.workers.tasks_schedules.reconcile_scheduled_executions[c388cdcf-8b4f-4545-a468-0ced4053b108] received
+[2026-12-29 04:16:39,472: INFO/MainProcess] Task app.workers.tasks_schedules.reconcile_scheduled_executions[c388cdcf-8b4f-4545-a468-0ced4053b108] succeeded in 10.811727500054985s: {'updated': 0, 'recovered': 0}
+[2026-12-29 04:16:39,687: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[4d64cb90-2199-4e1a-b197-847a6fad0049] received
+[2026-12-29 04:16:43,671: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[4d64cb90-2199-4e1a-b197-847a6fad0049] succeeded in 3.9823108999989927s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:16:44,017: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_due_schedules[8bd5ba96-4077-4cc4-bd25-9f8ae1a0fd89] received
+[2026-12-29 04:16:47,458: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_due_schedules[8bd5ba96-4077-4cc4-bd25-9f8ae1a0fd89] succeeded in 3.4402165000792593s: {'occurrences_published': 0}
+[2026-12-29 04:16:47,689: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[51b77af2-4655-48fc-9dc7-b9d6459d1aa4] received
+[2026-12-29 04:16:51,657: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[51b77af2-4655-48fc-9dc7-b9d6459d1aa4] succeeded in 3.966861499939114s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:16:52,141: INFO/MainProcess] Task app.workers.tasks_workflow.dispatch_outbox[ae680210-1e60-4a63-9bde-f79a746383c7] received
+[2026-12-29 04:16:55,651: INFO/MainProcess] Task app.workers.tasks_workflow.dispatch_outbox[ae680210-1e60-4a63-9bde-f79a746383c7] succeeded in 3.508357600076124s: {'claimed': 0, 'queued': 0, 'sent': 0, 'retried': 0, 'dead': 0}
+[2026-12-29 04:16:55,870: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[adf6dbeb-22d0-413e-b210-c068af76f68f] received
+[2026-12-29 04:16:59,952: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[adf6dbeb-22d0-413e-b210-c068af76f68f] succeeded in 4.080536199966446s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:17:00,167: INFO/MainProcess] Task app.workers.tasks_schedules.reconcile_scheduled_executions[96eb21b2-61f5-4f24-bcf5-8d3c4be4b8b4] received
+[2026-12-29 04:17:04,866: INFO/MainProcess] Task app.workers.tasks_schedules.reconcile_scheduled_executions[96eb21b2-61f5-4f24-bcf5-8d3c4be4b8b4] succeeded in 4.659358900040388s: {'updated': 0, 'recovered': 0}
+[2026-12-29 04:17:05,119: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[32ec8fcb-64c7-4f75-9162-3b083011608e] received
+[2026-12-29 04:17:09,303: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[32ec8fcb-64c7-4f75-9162-3b083011608e] succeeded in 4.182757700094953s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:17:09,649: INFO/MainProcess] Task app.workers.tasks_commands.recover_expired_commands[16c52397-fba3-4346-b88f-7cb32aafd166] received
+[2026-12-29 04:17:14,083: INFO/MainProcess] Task app.workers.tasks_commands.recover_expired_commands[16c52397-fba3-4346-b88f-7cb32aafd166] succeeded in 4.432988999877125s: {'expired_commands': 0, 'due_scheduled_commands': 0, 'unclaimed_confirmed_commands': 0, 'failed_unclaimed_commands': 0, 'recovery_events_queued': 0}
+[2026-12-29 04:17:14,390: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[e542a22a-6a7e-438d-be31-a03ded57be22] received
+[2026-12-29 04:17:18,282: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[e542a22a-6a7e-438d-be31-a03ded57be22] succeeded in 3.888046400155872s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:17:18,691: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_due_schedules[4fb6c5a5-c686-486e-822e-70df65b458f4] received
+[2026-12-29 04:17:22,129: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_due_schedules[4fb6c5a5-c686-486e-822e-70df65b458f4] succeeded in 3.4365095999091864s: {'occurrences_published': 0}
+[2026-12-29 04:17:22,345: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[563e2d63-aa9b-4619-bba2-b08a5ad886b3] received
+[2026-12-29 04:17:26,437: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[563e2d63-aa9b-4619-bba2-b08a5ad886b3] succeeded in 4.051156200002879s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:17:26,650: INFO/MainProcess] Task app.workers.tasks_workflow.dispatch_outbox[c53f019f-5482-4e3c-a6d9-8755cf152e55] received
+[2026-12-29 04:17:30,160: INFO/MainProcess] Task app.workers.tasks_workflow.dispatch_outbox[c53f019f-5482-4e3c-a6d9-8755cf152e55] succeeded in 3.469952299958095s: {'claimed': 0, 'queued': 0, 'sent': 0, 'retried': 0, 'dead': 0}
+[2026-12-29 04:17:30,508: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[fd31e23e-bf8b-4c56-a024-98232346e7ff] received
+[2026-12-29 04:17:34,256: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[fd31e23e-bf8b-4c56-a024-98232346e7ff] succeeded in 3.745349199976772s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:17:34,466: INFO/MainProcess] Task app.workers.tasks_schedules.reconcile_scheduled_executions[c9e9383e-5837-46d0-a816-da84a2ae92b8] received
+[2026-12-29 04:17:39,032: INFO/MainProcess] Task app.workers.tasks_schedules.reconcile_scheduled_executions[c9e9383e-5837-46d0-a816-da84a2ae92b8] succeeded in 4.557560499990359s: {'updated': 0, 'recovered': 0}
+[2026-12-29 04:17:39,345: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[ed64056b-11d7-4921-b0bd-2d9284586cd2] received
+[2026-12-29 04:17:43,371: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[ed64056b-11d7-4921-b0bd-2d9284586cd2] succeeded in 4.014738500118256s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:17:43,720: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_due_schedules[ade510d9-625b-4a7e-8803-19c50d7c89c6] received
+[2026-12-29 04:17:47,602: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_due_schedules[ade510d9-625b-4a7e-8803-19c50d7c89c6] succeeded in 3.8779032002203166s: {'occurrences_published': 0}
+[2026-12-29 04:17:47,861: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[2c4b1dc0-9920-41b5-9f87-ad7a69a90841] received
+[2026-12-29 04:17:51,869: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[2c4b1dc0-9920-41b5-9f87-ad7a69a90841] succeeded in 4.006325399968773s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:17:52,086: INFO/MainProcess] Task app.workers.tasks_workflow.dispatch_outbox[02a4d1c7-6017-44ff-9eb8-c9f02d719fcd] received
+[2026-12-29 04:17:55,659: INFO/MainProcess] Task app.workers.tasks_workflow.dispatch_outbox[02a4d1c7-6017-44ff-9eb8-c9f02d719fcd] succeeded in 3.542039099847898s: {'claimed': 0, 'queued': 0, 'sent': 0, 'retried': 0, 'dead': 0}
+[2026-12-29 04:17:56,068: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[ccbcfec9-8945-4b11-975c-c4f1ec65a3c7] received
+[2026-12-29 04:18:00,266: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[ccbcfec9-8945-4b11-975c-c4f1ec65a3c7] succeeded in 4.191682599950582s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:18:00,612: INFO/MainProcess] Task app.workers.tasks_workflow.recover_expired_leases[f81d968a-3aeb-42be-bf21-debab64fa2a7] received
+[2026-12-29 04:18:46,142: INFO/MainProcess] Task app.workers.tasks_workflow.recover_expired_leases[f81d968a-3aeb-42be-bf21-debab64fa2a7] succeeded in 45.52869619987905s: 20
+[2026-12-29 04:18:46,692: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[3253759d-74e6-4ca6-844f-7c15102dd2dc] received
+[2026-12-29 04:18:50,750: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[3253759d-74e6-4ca6-844f-7c15102dd2dc] succeeded in 4.057561900001019s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:18:51,097: INFO/MainProcess] Task app.workers.tasks_schedules.reconcile_scheduled_executions[74340694-4b55-4e6a-a30d-1dab82d93196] received
+[2026-12-29 04:18:55,665: INFO/MainProcess] Task app.workers.tasks_schedules.reconcile_scheduled_executions[74340694-4b55-4e6a-a30d-1dab82d93196] succeeded in 4.529882099945098s: {'updated': 0, 'recovered': 0}
+[2026-12-29 04:18:56,132: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[14348325-ab6e-46e6-8a38-12197e72c90c] received
+[2026-12-29 04:19:00,273: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[14348325-ab6e-46e6-8a38-12197e72c90c] succeeded in 4.101147199980915s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:19:00,622: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_due_schedules[fdcdac92-e377-4838-ba2d-741baf37e252] received
+[2026-12-29 04:19:04,062: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_due_schedules[fdcdac92-e377-4838-ba2d-741baf37e252] succeeded in 3.399247399996966s: {'occurrences_published': 0}
+[2026-12-29 04:19:04,276: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[9a9c0827-2693-4179-bf07-4283d9d7514e] received
+[2026-12-29 04:19:08,466: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[9a9c0827-2693-4179-bf07-4283d9d7514e] succeeded in 4.188593899831176s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:19:08,681: INFO/MainProcess] Task app.workers.tasks_workflow.dispatch_outbox[ea8e608b-5c56-46dc-b557-d4f4ffce7b8a] received
+[2026-12-29 04:19:11,816: INFO/MainProcess] outbox_execution_published
+[2026-12-29 04:19:11,947: INFO/MainProcess] outbox_execution_published
+[2026-12-29 04:19:12,050: INFO/MainProcess] outbox_execution_published
+[2026-12-29 04:19:12,254: INFO/MainProcess] outbox_execution_published
+[2026-12-29 04:19:12,459: INFO/MainProcess] outbox_execution_published
+[2026-12-29 04:19:12,561: INFO/MainProcess] outbox_execution_published
+[2026-12-29 04:19:12,663: INFO/MainProcess] outbox_execution_published
+[2026-12-29 04:19:12,736: INFO/MainProcess] outbox_execution_published
+[2026-12-29 04:19:12,869: INFO/MainProcess] outbox_execution_published
+[2026-12-29 04:19:12,944: INFO/MainProcess] outbox_execution_published
+[2026-12-29 04:19:13,031: INFO/MainProcess] outbox_execution_published
+[2026-12-29 04:19:13,107: INFO/MainProcess] outbox_execution_published
+[2026-12-29 04:19:13,183: INFO/MainProcess] outbox_execution_published
+[2026-12-29 04:19:13,279: INFO/MainProcess] outbox_execution_published
+[2026-12-29 04:19:13,354: INFO/MainProcess] outbox_execution_published
+[2026-12-29 04:19:13,483: INFO/MainProcess] outbox_execution_published
+[2026-12-29 04:19:13,688: INFO/MainProcess] outbox_execution_published
+[2026-12-29 04:19:13,775: INFO/MainProcess] outbox_execution_published
+[2026-12-29 04:19:13,850: INFO/MainProcess] outbox_execution_published
+[2026-12-29 04:19:13,995: INFO/MainProcess] outbox_execution_published
+[2026-12-29 04:19:15,430: INFO/MainProcess] Task app.workers.tasks_workflow.dispatch_outbox[ea8e608b-5c56-46dc-b557-d4f4ffce7b8a] succeeded in 6.747362999944016s: {'claimed': 20, 'queued': 20, 'sent': 0, 'retried': 0, 'dead': 0}
+[2026-12-29 04:19:15,847: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[108aa4c6-59fd-492f-abe1-d715fc69d6ed] received
+[2026-12-29 04:19:19,628: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[108aa4c6-59fd-492f-abe1-d715fc69d6ed] succeeded in 3.780047700041905s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:19:19,975: INFO/MainProcess] Task app.workers.tasks_schedules.reconcile_scheduled_executions[0520729d-1e89-462a-b9f0-da2b69fbab44] received
+[2026-12-29 04:19:24,747: INFO/MainProcess] Task app.workers.tasks_schedules.reconcile_scheduled_executions[0520729d-1e89-462a-b9f0-da2b69fbab44] succeeded in 4.731940499972552s: {'updated': 0, 'recovered': 0}
+[2026-12-29 04:19:25,097: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[5118e9fa-c347-40b7-b6a1-0aade3b90e5c] received
+[2026-12-29 04:19:29,150: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[5118e9fa-c347-40b7-b6a1-0aade3b90e5c] succeeded in 4.035389800090343s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:19:29,364: INFO/MainProcess] Task app.workers.tasks_commands.recover_expired_commands[94af30e9-0117-44b1-a596-aca788cb631f] received
+[2026-12-29 04:19:33,964: INFO/MainProcess] Task app.workers.tasks_commands.recover_expired_commands[94af30e9-0117-44b1-a596-aca788cb631f] succeeded in 4.558392700040713s: {'expired_commands': 0, 'due_scheduled_commands': 0, 'unclaimed_confirmed_commands': 0, 'failed_unclaimed_commands': 0, 'recovery_events_queued': 0}
+[2026-12-29 04:19:34,313: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[987f88c4-5b0d-40be-9d03-52cdd003d9a6] received
+[2026-12-29 04:19:38,169: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[987f88c4-5b0d-40be-9d03-52cdd003d9a6] succeeded in 3.814425199991092s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:19:38,572: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_due_schedules[22e94516-e29f-47ca-bc7a-987d131ff36a] received
+[2026-12-29 04:19:42,323: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_due_schedules[22e94516-e29f-47ca-bc7a-987d131ff36a] succeeded in 3.7099182999227196s: {'occurrences_published': 0}
+[2026-12-29 04:19:42,537: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[feaafa36-4df6-4521-9583-4675be0a097e] received
+[2026-12-29 04:19:46,764: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[feaafa36-4df6-4521-9583-4675be0a097e] succeeded in 4.223845000145957s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:19:46,981: INFO/MainProcess] Task app.workers.tasks_workflow.dispatch_outbox[b0c9de31-efa8-48e2-820a-95ce1417db69] received
+[2026-12-29 04:19:50,347: INFO/MainProcess] Task app.workers.tasks_workflow.dispatch_outbox[b0c9de31-efa8-48e2-820a-95ce1417db69] succeeded in 3.3261891999281943s: {'claimed': 0, 'queued': 0, 'sent': 0, 'retried': 0, 'dead': 0}
+[2026-12-29 04:19:50,694: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[b09ee731-d572-4cc7-bf03-495a31739c64] received
+[2026-12-29 04:19:54,621: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[b09ee731-d572-4cc7-bf03-495a31739c64] succeeded in 3.9258900000713766s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:19:54,850: INFO/MainProcess] Task app.workers.tasks_schedules.reconcile_scheduled_executions[28640a93-b9d8-4372-9741-e2dc37adeee4] received
+[2026-12-29 04:19:59,358: INFO/MainProcess] Task app.workers.tasks_schedules.reconcile_scheduled_executions[28640a93-b9d8-4372-9741-e2dc37adeee4] succeeded in 4.507015699986368s: {'updated': 0, 'recovered': 0}
+[2026-12-29 04:19:59,711: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[01b844f5-43e8-455b-8b74-d408cfcf6824] received
+[2026-12-29 04:20:03,762: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[01b844f5-43e8-455b-8b74-d408cfcf6824] succeeded in 4.049449000041932s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:20:03,977: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_due_schedules[2753d237-17f2-49b1-b882-14cab56d06db] received
+[2026-12-29 04:20:07,448: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_due_schedules[2753d237-17f2-49b1-b882-14cab56d06db] succeeded in 3.4666683000978082s: {'occurrences_published': 0}
+[2026-12-29 04:20:07,713: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[8751aa3a-b600-4022-968a-6e9546f68e19] received
+[2026-12-29 04:20:11,852: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[8751aa3a-b600-4022-968a-6e9546f68e19] succeeded in 4.098659799899906s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:20:12,071: INFO/MainProcess] Task app.workers.tasks_workflow.dispatch_outbox[f02b85d3-e44c-42d6-b285-2c25466a1cfa] received
+[2026-12-29 04:20:15,743: INFO/MainProcess] Task app.workers.tasks_workflow.dispatch_outbox[f02b85d3-e44c-42d6-b285-2c25466a1cfa] succeeded in 3.6305709001608193s: {'claimed': 0, 'queued': 0, 'sent': 0, 'retried': 0, 'dead': 0}
+[2026-12-29 04:20:15,955: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[520472bc-85c3-4719-b5a5-5c756ac7d6d1] received
+[2026-12-29 04:20:19,839: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[520472bc-85c3-4719-b5a5-5c756ac7d6d1] succeeded in 3.8830228000879288s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:20:20,186: INFO/MainProcess] Task app.workers.tasks_schedules.reconcile_scheduled_executions[659fe67b-c19a-429b-ab3b-97bc576302e9] received
+[2026-12-29 04:20:24,652: INFO/MainProcess] Task app.workers.tasks_schedules.reconcile_scheduled_executions[659fe67b-c19a-429b-ab3b-97bc576302e9] succeeded in 4.465209499932826s: {'updated': 0, 'recovered': 0}
+[2026-12-29 04:20:24,959: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[8d48c1f3-ef78-45a3-b019-219c5067a433] received
+[2026-12-29 04:20:28,846: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[8d48c1f3-ef78-45a3-b019-219c5067a433] succeeded in 3.8832012999337167s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:20:29,060: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_due_schedules[b54381ef-cd9b-43ed-bfbc-c5dee527c3ed] received
+[2026-12-29 04:20:32,742: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_due_schedules[b54381ef-cd9b-43ed-bfbc-c5dee527c3ed] succeeded in 3.641572399996221s: {'occurrences_published': 0}
+[2026-12-29 04:20:33,015: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[a96ceb6b-e202-4252-b33c-7619418ae80b] received
+[2026-12-29 04:20:37,322: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[a96ceb6b-e202-4252-b33c-7619418ae80b] succeeded in 4.266283999895677s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:20:37,538: INFO/MainProcess] Task app.workers.tasks_workflow.dispatch_outbox[84d1358e-926a-4766-ba61-6b093dda20e9] received
+[2026-12-29 04:20:40,998: INFO/MainProcess] Task app.workers.tasks_workflow.dispatch_outbox[84d1358e-926a-4766-ba61-6b093dda20e9] succeeded in 3.4187829999718815s: {'claimed': 0, 'queued': 0, 'sent': 0, 'retried': 0, 'dead': 0}
+[2026-12-29 04:20:41,210: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[dc0b094f-9a85-4a52-a338-6cd1dd5625e4] received
+[2026-12-29 04:20:44,993: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[dc0b094f-9a85-4a52-a338-6cd1dd5625e4] succeeded in 3.742438599932939s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:20:45,245: INFO/MainProcess] Task app.workers.tasks_schedules.reconcile_scheduled_executions[4841e4c5-e266-4496-981a-6dd7fcb26d84] received
+[2026-12-29 04:20:49,740: INFO/MainProcess] Task app.workers.tasks_schedules.reconcile_scheduled_executions[4841e4c5-e266-4496-981a-6dd7fcb26d84] succeeded in 4.454740299843252s: {'updated': 0, 'recovered': 0}
+[2026-12-29 04:20:49,980: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[6ead7191-97ae-4e50-a106-22afca32bd56] received
+[2026-12-29 04:20:53,491: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[6ead7191-97ae-4e50-a106-22afca32bd56] succeeded in 3.4704043997917324s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:20:53,704: INFO/MainProcess] Task app.workers.tasks_commands.recover_expired_commands[9d9ad995-5eda-4121-9ce0-93a35480b925] received
+[2026-12-29 04:20:58,095: INFO/MainProcess] Task app.workers.tasks_commands.recover_expired_commands[9d9ad995-5eda-4121-9ce0-93a35480b925] succeeded in 4.387602499919012s: {'expired_commands': 0, 'due_scheduled_commands': 0, 'unclaimed_confirmed_commands': 0, 'failed_unclaimed_commands': 0, 'recovery_events_queued': 0}
+[2026-12-29 04:20:58,379: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[27d50472-b956-4b60-9e3f-356c804875bd] received
+[2026-12-29 04:21:02,427: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[27d50472-b956-4b60-9e3f-356c804875bd] succeeded in 4.036778199952096s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:21:02,719: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_due_schedules[6ffb8184-826f-4d91-a865-7c80f3b949d9] received
+[2026-12-29 04:21:06,119: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_due_schedules[6ffb8184-826f-4d91-a865-7c80f3b949d9] succeeded in 3.3987410000991076s: {'occurrences_published': 0}
+[2026-12-29 04:21:06,343: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[9255304e-d53f-4d1f-baf3-66182cbb4d28] received
+[2026-12-29 04:21:10,287: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[9255304e-d53f-4d1f-baf3-66182cbb4d28] succeeded in 3.9322818000800908s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:21:10,598: INFO/MainProcess] Task app.workers.tasks_workflow.dispatch_outbox[352f178b-01b7-4170-a3c9-5f025175ba4c] received
+[2026-12-29 04:21:14,009: INFO/MainProcess] Task app.workers.tasks_workflow.dispatch_outbox[352f178b-01b7-4170-a3c9-5f025175ba4c] succeeded in 3.396837100153789s: {'claimed': 0, 'queued': 0, 'sent': 0, 'retried': 0, 'dead': 0}
+[2026-12-29 04:21:14,354: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[8a96780a-1d76-47a7-b637-fffb56852e3f] received
+[2026-12-29 04:21:18,171: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[8a96780a-1d76-47a7-b637-fffb56852e3f] succeeded in 3.814668199978769s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:21:18,386: INFO/MainProcess] Task app.workers.tasks_schedules.reconcile_scheduled_executions[3c3473d8-4da6-4e67-aeea-1977a4aa5252] received
+[2026-12-29 04:21:23,119: INFO/MainProcess] Task app.workers.tasks_schedules.reconcile_scheduled_executions[3c3473d8-4da6-4e67-aeea-1977a4aa5252] succeeded in 4.7192875999026s: {'updated': 0, 'recovered': 0}
+[2026-12-29 04:21:23,430: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[d48ef4a5-8478-46bb-8b3d-f42846389438] received
+[2026-12-29 04:21:27,526: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[d48ef4a5-8478-46bb-8b3d-f42846389438] succeeded in 4.09525669994764s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:21:27,769: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_due_schedules[cac70c0b-6254-4fce-a6e8-49b2761c2e4c] received
+[2026-12-29 04:21:31,212: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_due_schedules[cac70c0b-6254-4fce-a6e8-49b2761c2e4c] succeeded in 3.42962250020355s: {'occurrences_published': 0}
+[2026-12-29 04:21:31,425: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[2fe65a79-a0b4-4af7-af23-7e748158b453] received
+[2026-12-29 04:21:36,187: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[2fe65a79-a0b4-4af7-af23-7e748158b453] succeeded in 4.76079580001533s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:21:36,400: INFO/MainProcess] Task app.workers.tasks_workflow.dispatch_outbox[5286a890-2cbf-45a4-9dcd-cd2db955c9df] received
+[2026-12-29 04:21:39,714: INFO/MainProcess] Task app.workers.tasks_workflow.dispatch_outbox[5286a890-2cbf-45a4-9dcd-cd2db955c9df] succeeded in 3.289527699816972s: {'claimed': 0, 'queued': 0, 'sent': 0, 'retried': 0, 'dead': 0}
+[2026-12-29 04:21:39,929: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[982de7d6-26d8-4f44-b3cc-9e4ad7658467] received
+[2026-12-29 04:21:44,115: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[982de7d6-26d8-4f44-b3cc-9e4ad7658467] succeeded in 4.183245599968359s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:21:44,462: INFO/MainProcess] Task app.workers.tasks_workflow.recover_expired_leases[ed6600a9-981a-4023-a52e-a0699e85c52b] received
+[2026-12-29 04:22:26,407: INFO/MainProcess] Task app.workers.tasks_workflow.recover_expired_leases[ed6600a9-981a-4023-a52e-a0699e85c52b] succeeded in 41.94350120006129s: 20
+[2026-12-29 04:22:26,890: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[5bf66726-3698-4398-83af-84e4ad9db791] received
+[2026-12-29 04:22:31,015: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[5bf66726-3698-4398-83af-84e4ad9db791] succeeded in 4.123662499943748s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:22:31,424: INFO/MainProcess] Task app.workers.tasks_workflow.dispatch_outbox[945c00e1-0dde-411e-ae3e-6ff4600b5604] received
+[2026-12-29 04:22:34,292: INFO/MainProcess] outbox_execution_published
+[2026-12-29 04:22:34,394: INFO/MainProcess] outbox_execution_published
+[2026-12-29 04:22:34,497: INFO/MainProcess] outbox_execution_published
+[2026-12-29 04:22:34,598: INFO/MainProcess] outbox_execution_published
+[2026-12-29 04:22:34,688: INFO/MainProcess] outbox_execution_published
+[2026-12-29 04:22:34,804: INFO/MainProcess] outbox_execution_published
+[2026-12-29 04:22:36,238: INFO/MainProcess] Task app.workers.tasks_workflow.dispatch_outbox[945c00e1-0dde-411e-ae3e-6ff4600b5604] succeeded in 4.772638099966571s: {'claimed': 6, 'queued': 6, 'sent': 0, 'retried': 0, 'dead': 0}
+[2026-12-29 04:22:36,564: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[0441a7e0-6017-4e36-8679-1d7d8a0ac118] received
+[2026-12-29 04:22:40,333: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[0441a7e0-6017-4e36-8679-1d7d8a0ac118] succeeded in 3.76594839990139s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:22:40,545: INFO/MainProcess] Task app.workers.tasks_commands.recover_expired_commands[51b89fc6-9e59-4fbf-9322-0594bcb5aef7] received
+[2026-12-29 04:22:44,737: INFO/MainProcess] Task app.workers.tasks_commands.recover_expired_commands[51b89fc6-9e59-4fbf-9322-0594bcb5aef7] succeeded in 4.190186300082132s: {'expired_commands': 0, 'due_scheduled_commands': 0, 'unclaimed_confirmed_commands': 0, 'failed_unclaimed_commands': 0, 'recovery_events_queued': 0}
+[2026-12-29 04:22:45,086: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[ae7a8858-89af-4f58-a0f8-b543f56cac7c] received
+[2026-12-29 04:22:49,037: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[ae7a8858-89af-4f58-a0f8-b543f56cac7c] succeeded in 3.9496424000244588s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:22:49,250: INFO/MainProcess] Task app.workers.tasks_schedules.reconcile_scheduled_executions[b69a5942-7217-44e1-9de3-60dedb5211b0] received
+[2026-12-29 04:22:53,712: INFO/MainProcess] Task app.workers.tasks_schedules.reconcile_scheduled_executions[b69a5942-7217-44e1-9de3-60dedb5211b0] succeeded in 4.45440430007875s: {'updated': 0, 'recovered': 0}
+[2026-12-29 04:22:53,928: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[6a8cf0a5-76f1-4935-9873-a603d15ce2e8] received
+[2026-12-29 04:22:57,783: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[6a8cf0a5-76f1-4935-9873-a603d15ce2e8] succeeded in 3.851863899966702s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:22:58,090: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_due_schedules[7d82af78-7188-4a02-86ec-82a239ab9d67] received
+[2026-12-29 04:23:01,632: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_due_schedules[7d82af78-7188-4a02-86ec-82a239ab9d67] succeeded in 3.540738700190559s: {'occurrences_published': 0}
+[2026-12-29 04:23:01,896: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[9111e3cd-4304-47cf-b400-804665808558] received
+[2026-12-29 04:23:05,934: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[9111e3cd-4304-47cf-b400-804665808558] succeeded in 4.036696000024676s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:23:06,152: INFO/MainProcess] Task app.workers.tasks_workflow.dispatch_outbox[a1bd03db-092c-413d-83f8-cbc4ea5860d5] received
+[2026-12-29 04:23:09,006: INFO/MainProcess] outbox_execution_published
+[2026-12-29 04:23:09,210: INFO/MainProcess] outbox_execution_published
+[2026-12-29 04:23:09,415: INFO/MainProcess] outbox_execution_published
+[2026-12-29 04:23:09,620: INFO/MainProcess] outbox_execution_published
+[2026-12-29 04:23:09,722: INFO/MainProcess] outbox_execution_published
+[2026-12-29 04:23:09,802: INFO/MainProcess] outbox_execution_published
+[2026-12-29 04:23:09,927: INFO/MainProcess] outbox_execution_published
+[2026-12-29 04:23:10,030: INFO/MainProcess] outbox_execution_published
+[2026-12-29 04:23:10,132: INFO/MainProcess] outbox_execution_published
+[2026-12-29 04:23:10,234: INFO/MainProcess] outbox_execution_published
+[2026-12-29 04:23:10,338: INFO/MainProcess] outbox_execution_published
+[2026-12-29 04:23:10,439: INFO/MainProcess] outbox_execution_published
+[2026-12-29 04:23:10,542: INFO/MainProcess] outbox_execution_published
+[2026-12-29 04:23:10,616: INFO/MainProcess] outbox_execution_published
+[2026-12-29 04:23:10,747: INFO/MainProcess] outbox_execution_published
+[2026-12-29 04:23:10,952: INFO/MainProcess] outbox_execution_published
+[2026-12-29 04:23:11,054: INFO/MainProcess] outbox_execution_published
+[2026-12-29 04:23:11,156: INFO/MainProcess] outbox_execution_published
+[2026-12-29 04:23:11,258: INFO/MainProcess] outbox_execution_published
+[2026-12-29 04:23:12,487: INFO/MainProcess] Task app.workers.tasks_workflow.dispatch_outbox[a1bd03db-092c-413d-83f8-cbc4ea5860d5] succeeded in 6.333136900095269s: {'claimed': 19, 'queued': 19, 'sent': 0, 'retried': 0, 'dead': 0}
+[2026-12-29 04:23:12,702: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[ac083bc2-0bf0-4b30-97d8-55d5d52e0395] received
+[2026-12-29 04:23:16,837: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[ac083bc2-0bf0-4b30-97d8-55d5d52e0395] succeeded in 4.102620699908584s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:23:17,163: INFO/MainProcess] Task app.workers.tasks_schedules.reconcile_scheduled_executions[bef3f414-2a2c-469b-b151-1c679b41b53c] received
+[2026-12-29 04:23:21,704: INFO/MainProcess] Task app.workers.tasks_schedules.reconcile_scheduled_executions[bef3f414-2a2c-469b-b151-1c679b41b53c] succeeded in 4.539634299930185s: {'updated': 0, 'recovered': 0}
+[2026-12-29 04:23:21,917: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[bd9a860f-2d25-4af5-83a4-10468cf2e474] received
+[2026-12-29 04:23:26,005: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[bd9a860f-2d25-4af5-83a4-10468cf2e474] succeeded in 4.061321799876168s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:23:26,221: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_due_schedules[d51bcf63-e7e6-4498-8bf2-c81582bf80c2] received
+[2026-12-29 04:23:29,383: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_due_schedules[d51bcf63-e7e6-4498-8bf2-c81582bf80c2] succeeded in 3.160771100083366s: {'occurrences_published': 0}
+[2026-12-29 04:23:29,776: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[3ff99f19-455e-4be0-b544-ec7236acc8bd] received
+[2026-12-29 04:23:33,480: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[3ff99f19-455e-4be0-b544-ec7236acc8bd] succeeded in 3.7027577001135796s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:23:33,696: INFO/MainProcess] Task app.workers.tasks_workflow.dispatch_outbox[272074a9-4758-4cae-a8a1-6615064be7aa] received
+[2026-12-29 04:23:37,335: INFO/MainProcess] Task app.workers.tasks_workflow.dispatch_outbox[272074a9-4758-4cae-a8a1-6615064be7aa] succeeded in 3.6369210998527706s: {'claimed': 0, 'queued': 0, 'sent': 0, 'retried': 0, 'dead': 0}
+[2026-12-29 04:23:37,547: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[bfa97949-e1b0-4395-a22f-72aa71db269b] received
+[2026-12-29 04:23:41,774: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[bfa97949-e1b0-4395-a22f-72aa71db269b] succeeded in 4.1862323000095785s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:23:42,038: INFO/MainProcess] Task app.workers.tasks_schedules.reconcile_scheduled_executions[c5264f91-587d-4282-8d6f-8c1f86099815] received
+[2026-12-29 04:23:46,485: INFO/MainProcess] Task app.workers.tasks_schedules.reconcile_scheduled_executions[c5264f91-587d-4282-8d6f-8c1f86099815] succeeded in 4.445905399974436s: {'updated': 0, 'recovered': 0}
+[2026-12-29 04:23:46,833: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[b7406528-66fc-490d-af40-7b6ba30c5f4c] received
+[2026-12-29 04:23:50,991: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[b7406528-66fc-490d-af40-7b6ba30c5f4c] succeeded in 4.117067500017583s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:23:51,339: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_due_schedules[585a5d55-da66-4bff-bfcd-689902b49c4c] received
+[2026-12-29 04:23:54,677: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_due_schedules[585a5d55-da66-4bff-bfcd-689902b49c4c] succeeded in 3.3366199999582022s: {'occurrences_published': 0}
+[2026-12-29 04:23:54,954: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[df3a4a08-7c80-4563-9e1f-444498fe965a] received
+[2026-12-29 04:23:58,978: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[df3a4a08-7c80-4563-9e1f-444498fe965a] succeeded in 3.983114500064403s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:23:59,388: INFO/MainProcess] Task app.workers.tasks_workflow.dispatch_outbox[5f968079-fde6-4efb-a82e-b966996f9d27] received
+[2026-12-29 04:24:02,729: INFO/MainProcess] Task app.workers.tasks_workflow.dispatch_outbox[5f968079-fde6-4efb-a82e-b966996f9d27] succeeded in 3.3000244998838753s: {'claimed': 0, 'queued': 0, 'sent': 0, 'retried': 0, 'dead': 0}
+[2026-12-29 04:24:02,939: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[24506011-708d-42cc-9cac-c49eb84297d7] received
+[2026-12-29 04:24:07,067: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[24506011-708d-42cc-9cac-c49eb84297d7] succeeded in 4.12692019995302s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:24:07,413: INFO/MainProcess] Task app.workers.tasks_commands.recover_expired_commands[7e892d0b-4b54-404e-be2d-a16fac19ea7a] received
+[2026-12-29 04:24:11,983: INFO/MainProcess] Task app.workers.tasks_commands.recover_expired_commands[7e892d0b-4b54-404e-be2d-a16fac19ea7a] succeeded in 4.568902000086382s: {'expired_commands': 0, 'due_scheduled_commands': 0, 'unclaimed_confirmed_commands': 0, 'failed_unclaimed_commands': 0, 'recovery_events_queued': 0}
+[2026-12-29 04:24:12,239: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[5754855d-4572-4dba-87b7-70fac26f3130] received
+[2026-12-29 04:24:16,182: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[5754855d-4572-4dba-87b7-70fac26f3130] succeeded in 3.94110170006752s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:24:16,461: INFO/MainProcess] Task app.workers.tasks_schedules.reconcile_scheduled_executions[a5a542a8-1823-4c46-ad37-4018be4c41c2] received
+[2026-12-29 04:24:21,097: INFO/MainProcess] Task app.workers.tasks_schedules.reconcile_scheduled_executions[a5a542a8-1823-4c46-ad37-4018be4c41c2] succeeded in 4.633900600019842s: {'updated': 0, 'recovered': 0}
+[2026-12-29 04:24:21,323: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[c3c12c88-e37f-43ee-9fa3-eabe8708a004] received
+[2026-12-29 04:24:25,188: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[c3c12c88-e37f-43ee-9fa3-eabe8708a004] succeeded in 3.8626449001021683s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:24:25,405: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_due_schedules[f036fb7b-a0e9-4f2e-bed4-f37647bb51ae] received
+[2026-12-29 04:24:28,776: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_due_schedules[f036fb7b-a0e9-4f2e-bed4-f37647bb51ae] succeeded in 3.36983980005607s: {'occurrences_published': 0}
+[2026-12-29 04:24:28,987: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[3ae1b113-379a-4855-a762-222f820fd280] received
+[2026-12-29 04:24:33,022: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[3ae1b113-379a-4855-a762-222f820fd280] succeeded in 4.034190600039437s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:24:33,256: INFO/MainProcess] Task app.workers.tasks_workflow.dispatch_outbox[444ca28a-0c22-471d-ab18-4c5f747d8d5f] received
+[2026-12-29 04:24:36,867: INFO/MainProcess] Task app.workers.tasks_workflow.dispatch_outbox[444ca28a-0c22-471d-ab18-4c5f747d8d5f] succeeded in 3.609356600092724s: {'claimed': 0, 'queued': 0, 'sent': 0, 'retried': 0, 'dead': 0}
+[2026-12-29 04:24:37,133: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[4088460f-fdf5-43ed-bd72-65e58734a364] received
+[2026-12-29 04:24:41,372: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[4088460f-fdf5-43ed-bd72-65e58734a364] succeeded in 4.237851899815723s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:24:41,647: INFO/MainProcess] Task app.workers.tasks_schedules.reconcile_scheduled_executions[263cfbfa-9857-45e3-905f-d3d77a8cace2] received
+[2026-12-29 04:24:45,979: INFO/MainProcess] Task app.workers.tasks_schedules.reconcile_scheduled_executions[263cfbfa-9857-45e3-905f-d3d77a8cace2] succeeded in 4.3293947000056505s: {'updated': 0, 'recovered': 0}
+[2026-12-29 04:24:46,256: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[c1cf0dff-97ad-49d8-a2e4-11c45a47144b] received
+[2026-12-29 04:24:50,245: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[c1cf0dff-97ad-49d8-a2e4-11c45a47144b] succeeded in 3.946937399916351s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:24:50,894: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_due_schedules[7aeafbc8-2ca8-4bfa-8364-1c8f0c1f5fb3] received
+[2026-12-29 04:24:54,376: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_due_schedules[7aeafbc8-2ca8-4bfa-8364-1c8f0c1f5fb3] succeeded in 3.4799074998591095s: {'occurrences_published': 0}
+[2026-12-29 04:24:54,738: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[2fcddfe9-5745-4b5c-bb3c-ae2ef2401779] received
+[2026-12-29 04:24:58,635: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[2fcddfe9-5745-4b5c-bb3c-ae2ef2401779] succeeded in 3.89503340004012s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:24:58,909: INFO/MainProcess] Task app.workers.tasks_workflow.dispatch_outbox[04bb8014-e09c-463c-93b8-37eae7e281d5] received
+[2026-12-29 04:25:02,056: INFO/MainProcess] Task app.workers.tasks_workflow.dispatch_outbox[04bb8014-e09c-463c-93b8-37eae7e281d5] succeeded in 3.145995199913159s: {'claimed': 0, 'queued': 0, 'sent': 0, 'retried': 0, 'dead': 0}
+[2026-12-29 04:25:02,401: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[c2ca36e9-a00a-4aa7-b6b5-e585093a4b17] received
+[2026-12-29 04:25:06,460: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[c2ca36e9-a00a-4aa7-b6b5-e585093a4b17] succeeded in 4.057771099964157s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:25:06,734: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_due_schedules[126418f0-99af-4764-aa0f-c75240a78141] received
+[2026-12-29 04:25:10,146: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_due_schedules[126418f0-99af-4764-aa0f-c75240a78141] succeeded in 3.410526300081983s: {'occurrences_published': 0}
+[2026-12-29 04:25:10,438: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[5701b59c-9020-4c82-9318-8a335b8241c2] received
+[2026-12-29 04:25:14,550: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[5701b59c-9020-4c82-9318-8a335b8241c2] succeeded in 4.110331299947575s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:25:14,857: INFO/MainProcess] Task app.workers.tasks_schedules.reconcile_scheduled_executions[1a04a1f4-7c33-43b7-87fc-0ef6e63643c1] received
+[2026-12-29 04:25:19,362: INFO/MainProcess] Task app.workers.tasks_schedules.reconcile_scheduled_executions[1a04a1f4-7c33-43b7-87fc-0ef6e63643c1] succeeded in 4.4810745001304895s: {'updated': 0, 'recovered': 0}
+[2026-12-29 04:25:19,575: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[6aaecca9-29bb-4dad-9623-1b5720b01015] received
+[2026-12-29 04:25:23,766: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[6aaecca9-29bb-4dad-9623-1b5720b01015] succeeded in 4.188833700027317s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:25:23,979: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_due_schedules[f93a1db7-f1e9-4eeb-a5ea-651234363dee] received
+[2026-12-29 04:25:27,535: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_due_schedules[f93a1db7-f1e9-4eeb-a5ea-651234363dee] succeeded in 3.5147001000586897s: {'occurrences_published': 0}
+[2026-12-29 04:25:27,745: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[7fbb9021-a20d-4f4d-9562-940463ced36b] received
+[2026-12-29 04:25:31,548: INFO/MainProcess] Task app.workers.tasks_schedules.dispatch_scheduled_emails[7fbb9021-a20d-4f4d-9562-940463ced36b] succeeded in 3.8023951000068337s: {'sent': 0, 'retried': 0, 'failed': 0, 'uncertain': 0}
+[2026-12-29 04:25:31,958: INFO/MainProcess] Task app.workers.tasks_workflow.recover_expired_leases[10ea034c-24ad-4e46-9893-141263ea45e8] received
+[2026-12-29 04:26:13,840: INFO/MainProcess] Task app.workers.tasks_workflow.recover_expired_leases[10ea034c-24ad-4e46-9893-141263ea45e8] succeeded in 41.84064820013009s: 20
+[2026-12-29 04:26:14,244: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[manual-63] received
+[2026-12-29 04:26:24,598: INFO/MainProcess] Connected to Redis pub/sub
+[2026-12-29 04:26:31,393: ERROR/MainProcess] workflow node failed workflow=63 node=get_fdr_context
+Traceback (most recent call last):
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\app\workers\tasks_workflow.py", line 719, in _process_workflow
+    output, branch = await asyncio.wait_for(_execute_node(claim), timeout=NODES[claim['node']].timeout_seconds)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python313\Lib\asyncio\tasks.py", line 507, in wait_for
+    return await fut
+           ^^^^^^^^^
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\app\workers\tasks_workflow.py", line 293, in _execute_node
+    raise InputFailure('No FDR scan is available for verification.')
+app.workers.tasks_workflow.InputFailure: No FDR scan is available for verification.
+[2026-12-29 04:26:39,751: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[manual-63] succeeded in 25.50500789983198s: None
+[2026-12-29 04:26:40,230: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[manual-64] received
+[2026-12-29 04:26:53,675: ERROR/MainProcess] workflow node failed workflow=64 node=get_fdr_context
+Traceback (most recent call last):
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\app\workers\tasks_workflow.py", line 719, in _process_workflow
+    output, branch = await asyncio.wait_for(_execute_node(claim), timeout=NODES[claim['node']].timeout_seconds)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python313\Lib\asyncio\tasks.py", line 507, in wait_for
+    return await fut
+           ^^^^^^^^^
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\app\workers\tasks_workflow.py", line 293, in _execute_node
+    raise InputFailure('No FDR scan is available for verification.')
+app.workers.tasks_workflow.InputFailure: No FDR scan is available for verification.
+[2026-12-29 04:27:04,119: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[manual-64] succeeded in 23.84693230013363s: None
+[2026-12-29 04:27:04,433: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[manual-58] received
+[2026-12-29 04:28:03,559: INFO/MainProcess] HTTP Request: POST https://api.ocr.space/parse/image "HTTP/1.1 200 OK"
+[2026-12-29 04:28:12,834: INFO/MainProcess] HTTP Request: POST https://generativelanguage.googleapis.com/v1/models/gemini-embedding-001:batchEmbedContents "HTTP/1.1 200 OK"
+[2026-12-29 04:28:17,951: INFO/MainProcess] Ingested document 33 (1 chunks, 1 embeddings)
+[2026-12-29 04:28:24,198: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[manual-58] succeeded in 79.76345699978992s: None
+[2026-12-29 04:28:24,678: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[manual-65] received
+[2026-12-29 04:28:38,226: ERROR/MainProcess] workflow node failed workflow=65 node=get_fdr_context
+Traceback (most recent call last):
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\app\workers\tasks_workflow.py", line 719, in _process_workflow
+    output, branch = await asyncio.wait_for(_execute_node(claim), timeout=NODES[claim['node']].timeout_seconds)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python313\Lib\asyncio\tasks.py", line 507, in wait_for
+    return await fut
+           ^^^^^^^^^
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\app\workers\tasks_workflow.py", line 293, in _execute_node
+    raise InputFailure('No FDR scan is available for verification.')
+app.workers.tasks_workflow.InputFailure: No FDR scan is available for verification.
+[2026-12-29 04:28:47,925: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[manual-65] succeeded in 23.24117590021342s: None
+[2026-12-29 04:28:48,210: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[manual-69] received
+[2026-12-29 04:29:20,723: ERROR/MainProcess] workflow node failed workflow=69 node=retrieve_document
+Traceback (most recent call last):
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\app\workers\tasks_workflow.py", line 719, in _process_workflow
+    output, branch = await asyncio.wait_for(_execute_node(claim), timeout=NODES[claim['node']].timeout_seconds)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python313\Lib\asyncio\tasks.py", line 507, in wait_for
+    return await fut
+           ^^^^^^^^^
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\app\workers\tasks_workflow.py", line 307, in _execute_node
+    evidence = await engine.retrieve_fdr_document(document)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\app\services\fdr_verification_engine.py", line 74, in retrieve_fdr_document
+    data = await asyncio.to_thread(storage_client.get, document.s3_key)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python313\Lib\asyncio\threads.py", line 25, in to_thread
+    return await loop.run_in_executor(None, func_call)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python313\Lib\concurrent\futures\thread.py", line 59, in run
+    result = self.fn(*self.args, **self.kwargs)
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\app\integrations\storage_client.py", line 57, in get
+    return _client().get_object(Bucket=get_settings().s3_bucket,Key=key)['Body'].read()
+           ~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\.venv\Lib\site-packages\botocore\client.py", line 606, in _api_call
+    return self._make_api_call(operation_name, kwargs)
+           ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\.venv\Lib\site-packages\botocore\context.py", line 123, in wrapper
+    return func(*args, **kwargs)
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\.venv\Lib\site-packages\botocore\client.py", line 1094, in _make_api_call
+    raise error_class(parsed_response, operation_name)
+botocore.errorfactory.NoSuchKey: An error occurred (NoSuchKey) when calling the GetObject operation: The specified key does not exist.
+[2026-12-29 04:29:27,789: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[manual-69] succeeded in 39.57684709993191s: None
+[2026-12-29 04:29:28,371: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[manual-70] received
+[2026-12-29 04:30:01,581: ERROR/MainProcess] workflow node failed workflow=70 node=retrieve_document
+Traceback (most recent call last):
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\app\workers\tasks_workflow.py", line 719, in _process_workflow
+    output, branch = await asyncio.wait_for(_execute_node(claim), timeout=NODES[claim['node']].timeout_seconds)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python313\Lib\asyncio\tasks.py", line 507, in wait_for
+    return await fut
+           ^^^^^^^^^
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\app\workers\tasks_workflow.py", line 307, in _execute_node
+    evidence = await engine.retrieve_fdr_document(document)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\app\services\fdr_verification_engine.py", line 74, in retrieve_fdr_document
+    data = await asyncio.to_thread(storage_client.get, document.s3_key)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python313\Lib\asyncio\threads.py", line 25, in to_thread
+    return await loop.run_in_executor(None, func_call)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python313\Lib\concurrent\futures\thread.py", line 59, in run
+    result = self.fn(*self.args, **self.kwargs)
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\app\integrations\storage_client.py", line 57, in get
+    return _client().get_object(Bucket=get_settings().s3_bucket,Key=key)['Body'].read()
+           ~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\.venv\Lib\site-packages\botocore\client.py", line 606, in _api_call
+    return self._make_api_call(operation_name, kwargs)
+           ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\.venv\Lib\site-packages\botocore\context.py", line 123, in wrapper
+    return func(*args, **kwargs)
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\.venv\Lib\site-packages\botocore\client.py", line 1094, in _make_api_call
+    raise error_class(parsed_response, operation_name)
+botocore.errorfactory.NoSuchKey: An error occurred (NoSuchKey) when calling the GetObject operation: The specified key does not exist.
+[2026-12-29 04:30:08,749: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[manual-70] succeeded in 40.336639599874616s: None
+[2026-12-29 04:30:09,228: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[manual-72] received
+[2026-12-29 04:30:42,644: ERROR/MainProcess] workflow node failed workflow=72 node=retrieve_document
+Traceback (most recent call last):
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\app\workers\tasks_workflow.py", line 719, in _process_workflow
+    output, branch = await asyncio.wait_for(_execute_node(claim), timeout=NODES[claim['node']].timeout_seconds)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python313\Lib\asyncio\tasks.py", line 507, in wait_for
+    return await fut
+           ^^^^^^^^^
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\app\workers\tasks_workflow.py", line 307, in _execute_node
+    evidence = await engine.retrieve_fdr_document(document)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\app\services\fdr_verification_engine.py", line 74, in retrieve_fdr_document
+    data = await asyncio.to_thread(storage_client.get, document.s3_key)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python313\Lib\asyncio\threads.py", line 25, in to_thread
+    return await loop.run_in_executor(None, func_call)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python313\Lib\concurrent\futures\thread.py", line 59, in run
+    result = self.fn(*self.args, **self.kwargs)
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\app\integrations\storage_client.py", line 57, in get
+    return _client().get_object(Bucket=get_settings().s3_bucket,Key=key)['Body'].read()
+           ~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\.venv\Lib\site-packages\botocore\client.py", line 606, in _api_call
+    return self._make_api_call(operation_name, kwargs)
+           ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\.venv\Lib\site-packages\botocore\context.py", line 123, in wrapper
+    return func(*args, **kwargs)
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\.venv\Lib\site-packages\botocore\client.py", line 1094, in _make_api_call
+    raise error_class(parsed_response, operation_name)
+botocore.errorfactory.NoSuchKey: An error occurred (NoSuchKey) when calling the GetObject operation: The specified key does not exist.
+[2026-12-29 04:30:49,811: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[manual-72] succeeded in 40.541083900025114s: None
+[2026-12-29 04:30:50,227: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[manual-75] received
+[2026-12-29 04:31:22,580: ERROR/MainProcess] workflow node failed workflow=75 node=retrieve_document
+Traceback (most recent call last):
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\app\workers\tasks_workflow.py", line 719, in _process_workflow
+    output, branch = await asyncio.wait_for(_execute_node(claim), timeout=NODES[claim['node']].timeout_seconds)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python313\Lib\asyncio\tasks.py", line 507, in wait_for
+    return await fut
+           ^^^^^^^^^
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\app\workers\tasks_workflow.py", line 307, in _execute_node
+    evidence = await engine.retrieve_fdr_document(document)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\app\services\fdr_verification_engine.py", line 74, in retrieve_fdr_document
+    data = await asyncio.to_thread(storage_client.get, document.s3_key)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python313\Lib\asyncio\threads.py", line 25, in to_thread
+    return await loop.run_in_executor(None, func_call)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python313\Lib\concurrent\futures\thread.py", line 59, in run
+    result = self.fn(*self.args, **self.kwargs)
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\app\integrations\storage_client.py", line 57, in get
+    return _client().get_object(Bucket=get_settings().s3_bucket,Key=key)['Body'].read()
+           ~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\.venv\Lib\site-packages\botocore\client.py", line 606, in _api_call
+    return self._make_api_call(operation_name, kwargs)
+           ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\.venv\Lib\site-packages\botocore\context.py", line 123, in wrapper
+    return func(*args, **kwargs)
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\.venv\Lib\site-packages\botocore\client.py", line 1094, in _make_api_call
+    raise error_class(parsed_response, operation_name)
+botocore.errorfactory.NoSuchKey: An error occurred (NoSuchKey) when calling the GetObject operation: The specified key does not exist.
+[2026-12-29 04:31:30,429: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[manual-75] succeeded in 40.20032980013639s: None
+[2026-12-29 04:31:31,046: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[manual-76] received
+[2026-12-29 04:32:27,299: INFO/MainProcess] HTTP Request: POST https://api.ocr.space/parse/image "HTTP/1.1 200 OK"
+[2026-12-29 04:32:33,918: INFO/MainProcess] HTTP Request: POST https://generativelanguage.googleapis.com/v1/models/gemini-embedding-001:batchEmbedContents "HTTP/1.1 200 OK"
+[2026-12-29 04:32:39,279: INFO/MainProcess] Ingested document 34 (1 chunks, 1 embeddings)
+[2026-12-29 04:32:45,832: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[manual-76] succeeded in 74.77302319998853s: None
+[2026-12-29 04:32:46,444: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[manual-77] received
+[2026-12-29 04:33:43,280: INFO/MainProcess] HTTP Request: POST https://api.ocr.space/parse/image "HTTP/1.1 200 OK"
+[2026-12-29 04:33:50,243: INFO/MainProcess] HTTP Request: POST https://generativelanguage.googleapis.com/v1/models/gemini-embedding-001:batchEmbedContents "HTTP/1.1 200 OK"
+[2026-12-29 04:33:55,464: INFO/MainProcess] Ingested document 35 (1 chunks, 1 embeddings)
+[2026-12-29 04:34:02,121: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[manual-77] succeeded in 75.67504460015334s: None
+[2026-12-29 04:34:02,691: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[manual-78] received
+[2026-12-29 04:34:59,467: INFO/MainProcess] HTTP Request: POST https://api.ocr.space/parse/image "HTTP/1.1 200 OK"
+[2026-12-29 04:35:02,948: INFO/MainProcess] Document with content_hash ce6d6f4c0efbc825b9838174e03af11d102326705dcfcf1fa2c9648249ca016f already exists (id=33)
+[2026-12-29 04:35:09,193: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[manual-78] succeeded in 66.49864810006693s: None
+[2026-12-29 04:35:09,675: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[manual-54] received
+[2026-12-29 04:36:07,871: INFO/MainProcess] HTTP Request: POST https://api.ocr.space/parse/image "HTTP/1.1 200 OK"
+[2026-12-29 04:36:11,556: INFO/MainProcess] Document with content_hash ce6d6f4c0efbc825b9838174e03af11d102326705dcfcf1fa2c9648249ca016f already exists (id=34)
+[2026-12-29 04:36:17,904: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[manual-54] succeeded in 68.22570320009254s: None
+[2026-12-29 04:36:18,258: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[manual-66] received
+[2026-12-29 04:36:32,140: ERROR/MainProcess] workflow node failed workflow=66 node=get_fdr_context
+Traceback (most recent call last):
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\app\workers\tasks_workflow.py", line 719, in _process_workflow
+    output, branch = await asyncio.wait_for(_execute_node(claim), timeout=NODES[claim['node']].timeout_seconds)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python313\Lib\asyncio\tasks.py", line 507, in wait_for
+    return await fut
+           ^^^^^^^^^
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\app\workers\tasks_workflow.py", line 293, in _execute_node
+    raise InputFailure('No FDR scan is available for verification.')
+app.workers.tasks_workflow.InputFailure: No FDR scan is available for verification.
+[2026-12-29 04:36:44,530: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[manual-66] succeeded in 26.268213000148535s: None
+[2026-12-29 04:36:45,110: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[manual-67] received
+[2026-12-29 04:37:19,039: ERROR/MainProcess] workflow node failed workflow=67 node=retrieve_document
+Traceback (most recent call last):
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\app\workers\tasks_workflow.py", line 719, in _process_workflow
+    output, branch = await asyncio.wait_for(_execute_node(claim), timeout=NODES[claim['node']].timeout_seconds)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python313\Lib\asyncio\tasks.py", line 507, in wait_for
+    return await fut
+           ^^^^^^^^^
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\app\workers\tasks_workflow.py", line 307, in _execute_node
+    evidence = await engine.retrieve_fdr_document(document)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\app\services\fdr_verification_engine.py", line 74, in retrieve_fdr_document
+    data = await asyncio.to_thread(storage_client.get, document.s3_key)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python313\Lib\asyncio\threads.py", line 25, in to_thread
+    return await loop.run_in_executor(None, func_call)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python313\Lib\concurrent\futures\thread.py", line 59, in run
+    result = self.fn(*self.args, **self.kwargs)
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\app\integrations\storage_client.py", line 57, in get
+    return _client().get_object(Bucket=get_settings().s3_bucket,Key=key)['Body'].read()
+           ~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\.venv\Lib\site-packages\botocore\client.py", line 606, in _api_call
+    return self._make_api_call(operation_name, kwargs)
+           ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\.venv\Lib\site-packages\botocore\context.py", line 123, in wrapper
+    return func(*args, **kwargs)
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\.venv\Lib\site-packages\botocore\client.py", line 1094, in _make_api_call
+    raise error_class(parsed_response, operation_name)
+botocore.errorfactory.NoSuchKey: An error occurred (NoSuchKey) when calling the GetObject operation: The specified key does not exist.
+[2026-12-29 04:37:26,617: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[manual-67] succeeded in 41.50597780011594s: None
+[2026-12-29 04:37:27,097: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[manual-68] received
+[2026-12-29 04:37:59,896: ERROR/MainProcess] workflow node failed workflow=68 node=retrieve_document
+Traceback (most recent call last):
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\app\workers\tasks_workflow.py", line 719, in _process_workflow
+    output, branch = await asyncio.wait_for(_execute_node(claim), timeout=NODES[claim['node']].timeout_seconds)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python313\Lib\asyncio\tasks.py", line 507, in wait_for
+    return await fut
+           ^^^^^^^^^
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\app\workers\tasks_workflow.py", line 307, in _execute_node
+    evidence = await engine.retrieve_fdr_document(document)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\app\services\fdr_verification_engine.py", line 74, in retrieve_fdr_document
+    data = await asyncio.to_thread(storage_client.get, document.s3_key)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python313\Lib\asyncio\threads.py", line 25, in to_thread
+    return await loop.run_in_executor(None, func_call)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python313\Lib\concurrent\futures\thread.py", line 59, in run
+    result = self.fn(*self.args, **self.kwargs)
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\app\integrations\storage_client.py", line 57, in get
+    return _client().get_object(Bucket=get_settings().s3_bucket,Key=key)['Body'].read()
+           ~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\.venv\Lib\site-packages\botocore\client.py", line 606, in _api_call
+    return self._make_api_call(operation_name, kwargs)
+           ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\.venv\Lib\site-packages\botocore\context.py", line 123, in wrapper
+    return func(*args, **kwargs)
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\.venv\Lib\site-packages\botocore\client.py", line 1094, in _make_api_call
+    raise error_class(parsed_response, operation_name)
+botocore.errorfactory.NoSuchKey: An error occurred (NoSuchKey) when calling the GetObject operation: The specified key does not exist.
+[2026-12-29 04:38:07,540: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[manual-68] succeeded in 40.439340399811044s: None
+[2026-12-29 04:38:08,158: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[manual-71] received
+[2026-12-29 04:38:41,676: ERROR/MainProcess] workflow node failed workflow=71 node=retrieve_document
+Traceback (most recent call last):
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\app\workers\tasks_workflow.py", line 719, in _process_workflow
+    output, branch = await asyncio.wait_for(_execute_node(claim), timeout=NODES[claim['node']].timeout_seconds)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python313\Lib\asyncio\tasks.py", line 507, in wait_for
+    return await fut
+           ^^^^^^^^^
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\app\workers\tasks_workflow.py", line 307, in _execute_node
+    evidence = await engine.retrieve_fdr_document(document)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\app\services\fdr_verification_engine.py", line 74, in retrieve_fdr_document
+    data = await asyncio.to_thread(storage_client.get, document.s3_key)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python313\Lib\asyncio\threads.py", line 25, in to_thread
+    return await loop.run_in_executor(None, func_call)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python313\Lib\concurrent\futures\thread.py", line 59, in run
+    result = self.fn(*self.args, **self.kwargs)
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\app\integrations\storage_client.py", line 57, in get
+    return _client().get_object(Bucket=get_settings().s3_bucket,Key=key)['Body'].read()
+           ~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\.venv\Lib\site-packages\botocore\client.py", line 606, in _api_call
+    return self._make_api_call(operation_name, kwargs)
+           ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\.venv\Lib\site-packages\botocore\context.py", line 123, in wrapper
+    return func(*args, **kwargs)
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\.venv\Lib\site-packages\botocore\client.py", line 1094, in _make_api_call
+    raise error_class(parsed_response, operation_name)
+botocore.errorfactory.NoSuchKey: An error occurred (NoSuchKey) when calling the GetObject operation: The specified key does not exist.
+[2026-12-29 04:38:48,879: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[manual-71] succeeded in 40.71728049986996s: None
+[2026-12-29 04:38:49,259: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[manual-73] received
+[2026-12-29 04:39:21,511: ERROR/MainProcess] workflow node failed workflow=73 node=retrieve_document
+Traceback (most recent call last):
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\app\workers\tasks_workflow.py", line 719, in _process_workflow
+    output, branch = await asyncio.wait_for(_execute_node(claim), timeout=NODES[claim['node']].timeout_seconds)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python313\Lib\asyncio\tasks.py", line 507, in wait_for
+    return await fut
+           ^^^^^^^^^
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\app\workers\tasks_workflow.py", line 307, in _execute_node
+    evidence = await engine.retrieve_fdr_document(document)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\app\services\fdr_verification_engine.py", line 74, in retrieve_fdr_document
+    data = await asyncio.to_thread(storage_client.get, document.s3_key)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python313\Lib\asyncio\threads.py", line 25, in to_thread
+    return await loop.run_in_executor(None, func_call)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python313\Lib\concurrent\futures\thread.py", line 59, in run
+    result = self.fn(*self.args, **self.kwargs)
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\app\integrations\storage_client.py", line 57, in get
+    return _client().get_object(Bucket=get_settings().s3_bucket,Key=key)['Body'].read()
+           ~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\.venv\Lib\site-packages\botocore\client.py", line 606, in _api_call
+    return self._make_api_call(operation_name, kwargs)
+           ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\.venv\Lib\site-packages\botocore\context.py", line 123, in wrapper
+    return func(*args, **kwargs)
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\.venv\Lib\site-packages\botocore\client.py", line 1094, in _make_api_call
+    raise error_class(parsed_response, operation_name)
+botocore.errorfactory.NoSuchKey: An error occurred (NoSuchKey) when calling the GetObject operation: The specified key does not exist.
+[2026-12-29 04:39:29,702: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[manual-73] succeeded in 40.441833400167525s: None
+[2026-12-29 04:39:30,419: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[manual-74] received
+[2026-12-29 04:40:03,597: ERROR/MainProcess] workflow node failed workflow=74 node=retrieve_document
+Traceback (most recent call last):
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\app\workers\tasks_workflow.py", line 719, in _process_workflow
+    output, branch = await asyncio.wait_for(_execute_node(claim), timeout=NODES[claim['node']].timeout_seconds)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python313\Lib\asyncio\tasks.py", line 507, in wait_for
+    return await fut
+           ^^^^^^^^^
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\app\workers\tasks_workflow.py", line 307, in _execute_node
+    evidence = await engine.retrieve_fdr_document(document)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\app\services\fdr_verification_engine.py", line 74, in retrieve_fdr_document
+    data = await asyncio.to_thread(storage_client.get, document.s3_key)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python313\Lib\asyncio\threads.py", line 25, in to_thread
+    return await loop.run_in_executor(None, func_call)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python313\Lib\concurrent\futures\thread.py", line 59, in run
+    result = self.fn(*self.args, **self.kwargs)
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\app\integrations\storage_client.py", line 57, in get
+    return _client().get_object(Bucket=get_settings().s3_bucket,Key=key)['Body'].read()
+           ~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\.venv\Lib\site-packages\botocore\client.py", line 606, in _api_call
+    return self._make_api_call(operation_name, kwargs)
+           ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\.venv\Lib\site-packages\botocore\context.py", line 123, in wrapper
+    return func(*args, **kwargs)
+  File "C:\Users\subhankar nath\Downloads\SIH26265\fdr-shield\backend\.venv\Lib\site-packages\botocore\client.py", line 1094, in _make_api_call
+    raise error_class(parsed_response, operation_name)
+botocore.errorfactory.NoSuchKey: An error occurred (NoSuchKey) when calling the GetObject operation: The specified key does not exist.
+[2026-12-29 04:40:11,072: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[manual-74] succeeded in 40.64826859999448s: None
+[2026-12-29 04:40:11,654: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[manual-61] received
+[2026-12-29 04:41:17,537: INFO/MainProcess] HTTP Request: POST https://api.ocr.space/parse/image "HTTP/1.1 200 OK"
+[2026-12-29 04:41:21,281: INFO/MainProcess] Document with content_hash dd6121e8b394e06cddd09ae8699fa0b4a1997a94d9e856d92eac1376d9eb1a35 already exists (id=32)
+[2026-12-29 04:41:27,773: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[manual-61] succeeded in 76.07785749994218s: None
+[2026-12-29 04:41:28,176: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[manual-56] received
+[2026-12-29 04:42:26,449: INFO/MainProcess] HTTP Request: POST https://api.ocr.space/parse/image "HTTP/1.1 200 OK"
+[2026-12-29 04:42:30,069: INFO/MainProcess] Document with content_hash ce6d6f4c0efbc825b9838174e03af11d102326705dcfcf1fa2c9648249ca016f already exists (id=35)
+[2026-12-29 04:42:36,357: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[manual-56] succeeded in 68.17816929984838s: None
+[2026-12-29 04:42:36,771: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-65] received
+[2026-12-29 04:42:40,272: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-65] succeeded in 3.4992664998862892s: None
+[2026-12-29 04:42:40,489: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-69] received
+[2026-12-29 04:42:44,162: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-69] succeeded in 3.670432700077072s: None
+[2026-12-29 04:42:44,439: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-70] received
+[2026-12-29 04:42:48,155: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-70] succeeded in 3.7141795000061393s: None
+[2026-12-29 04:42:48,369: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-72] received
+[2026-12-29 04:42:51,842: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-72] succeeded in 3.469804499996826s: None
+[2026-12-29 04:42:52,252: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-75] received
+[2026-12-29 04:42:55,493: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-75] succeeded in 3.2017717000562698s: None
+[2026-12-29 04:42:55,773: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-76] received
+[2026-12-29 04:43:29,528: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-76] succeeded in 33.713464099913836s: None
+[2026-12-29 04:43:30,008: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-77] received
+[2026-12-29 04:44:29,674: INFO/MainProcess] HTTP Request: POST https://sih26265-fdr-nidhitrack.onrender.com/sbi/v1/fdr/verify "HTTP/1.1 200 OK"
+[2026-12-29 04:44:37,624: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-77] succeeded in 67.61375000001863s: None
+[2026-12-29 04:44:38,103: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-78] received
+[2026-12-29 04:45:22,386: INFO/MainProcess] HTTP Request: POST https://sih26265-fdr-nidhitrack.onrender.com/sbi/v1/fdr/verify "HTTP/1.1 200 OK"
+[2026-12-29 04:45:31,488: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-78] succeeded in 53.341655700001866s: None
+[2026-12-29 04:45:31,969: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-58] received
+[2026-12-29 04:45:35,018: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-58] succeeded in 3.0066903000697494s: None
+[2026-12-29 04:45:35,267: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-54] received
+[2026-12-29 04:46:23,097: INFO/MainProcess] HTTP Request: POST https://sih26265-fdr-nidhitrack.onrender.com/sbi/v1/fdr/verify "HTTP/1.1 200 OK"
+[2026-12-29 04:46:29,753: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-54] succeeded in 54.44493440003134s: None
+[2026-12-29 04:46:30,339: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-66] received
+[2026-12-29 04:46:33,847: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-66] succeeded in 3.5050228000618517s: None
+[2026-12-29 04:46:34,062: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-67] received
+[2026-12-29 04:46:37,636: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-67] succeeded in 3.5734306001104414s: None
+[2026-12-29 04:46:37,860: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-68] received
+[2026-12-29 04:46:41,288: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-68] succeeded in 3.415080000180751s: None
+[2026-12-29 04:46:41,570: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-71] received
+[2026-12-29 04:46:45,009: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-71] succeeded in 3.4271084999199957s: None
+[2026-12-29 04:46:45,358: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-73] received
+[2026-12-29 04:46:48,966: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-73] succeeded in 3.607391000026837s: None
+[2026-12-29 04:46:49,250: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-74] received
+[2026-12-29 04:46:52,692: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-74] succeeded in 3.438801000127569s: None
+[2026-12-29 04:46:52,907: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-61] received
+[2026-12-29 04:47:38,364: INFO/MainProcess] HTTP Request: POST https://sih26265-fdr-nidhitrack.onrender.com/sbi/v1/fdr/verify "HTTP/1.1 200 OK"
+[2026-12-29 04:47:44,505: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-61] succeeded in 51.59665959980339s: None
+[2026-12-29 04:47:45,089: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-79] received
+[2026-12-29 04:48:31,201: INFO/MainProcess] HTTP Request: POST https://sih26265-fdr-nidhitrack.onrender.com/sbi/v1/fdr/verify "HTTP/1.1 200 OK"
+[2026-12-29 04:48:37,446: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-79] succeeded in 52.31543780001812s: None
+[2026-12-29 04:48:37,926: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-56] received
+[2026-12-29 04:49:25,065: INFO/MainProcess] HTTP Request: POST https://sih26265-fdr-nidhitrack.onrender.com/sbi/v1/fdr/verify "HTTP/1.1 200 OK"
+[2026-12-29 04:49:31,207: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-56] succeeded in 53.28010920016095s: None
+[2026-12-29 04:49:31,789: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-1-72] received
+[2026-12-29 04:49:35,406: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-1-72] succeeded in 3.574872799916193s: None
+[2026-12-29 04:49:35,623: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-1-75] received
+[2026-12-29 04:49:39,092: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-1-75] succeeded in 3.443867500172928s: None
+[2026-12-29 04:49:39,439: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-1-76] received
+[2026-12-29 04:49:43,802: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-1-76] succeeded in 4.358845700044185s: None
+[2026-12-29 04:49:44,252: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-1-77] received
+[2026-12-29 04:49:47,592: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-1-77] succeeded in 3.2985346000641584s: None
+[2026-12-29 04:49:47,809: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-1-78] received
+[2026-12-29 04:49:51,278: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-1-78] succeeded in 3.42846309999004s: None
+[2026-12-29 04:49:51,518: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-1-58] received
+[2026-12-29 04:49:54,960: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-1-58] succeeded in 3.441033500013873s: None
+[2026-12-29 04:49:55,176: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-1-54] received
+[2026-12-29 04:50:25,684: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-1-54] succeeded in 30.506224300013855s: None
+[2026-12-29 04:50:26,268: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-1-66] received
+[2026-12-29 04:50:29,678: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-1-66] succeeded in 3.367947799852118s: None
+[2026-12-29 04:50:29,985: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-1-67] received
+[2026-12-29 04:50:33,454: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-1-67] succeeded in 3.467847099993378s: None
+[2026-12-29 04:50:33,667: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-1-68] received
+[2026-12-29 04:50:37,871: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-1-68] succeeded in 4.181287999963388s: None
+[2026-12-29 04:50:38,086: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-1-71] received
+[2026-12-29 04:50:41,557: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-1-71] succeeded in 3.4514227001927793s: None
+[2026-12-29 04:50:41,904: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-1-73] received
+[2026-12-29 04:50:45,346: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-1-73] succeeded in 3.428228500066325s: None
+[2026-12-29 04:50:45,693: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-1-74] received
+[2026-12-29 04:50:49,119: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-1-74] succeeded in 3.4221344999969006s: None
+[2026-12-29 04:50:49,390: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-1-61] received
+[2026-12-29 04:50:53,025: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-1-61] succeeded in 3.6248069999273866s: None
+[2026-12-29 04:50:53,237: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-1-79] received
+[2026-12-29 04:50:56,747: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-1-79] succeeded in 3.509193800156936s: None
+[2026-12-29 04:50:56,975: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-1-56] received
+[2026-12-29 04:51:51,599: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-1-56] succeeded in 54.62313110008836s: None
+[2026-12-29 04:51:52,082: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-2-77] received
+[2026-12-29 04:51:55,593: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-2-77] succeeded in 3.467930900165811s: None
+[2026-12-29 04:51:55,809: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-2-78] received
+[2026-12-29 04:51:59,555: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-2-78] succeeded in 3.7067039001267403s: None
+[2026-12-29 04:51:59,825: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-2-76] received
+[2026-12-29 04:52:03,374: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-2-76] succeeded in 3.5075340000912547s: None
+[2026-12-29 04:52:03,590: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-2-58] received
+[2026-12-29 04:52:07,064: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-2-58] succeeded in 3.433327600127086s: None
+[2026-12-29 04:52:07,279: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-2-54] received
+[2026-12-29 04:52:10,748: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-2-54] succeeded in 3.4674424999393523s: None
+[2026-12-29 04:52:11,072: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-2-66] received
+[2026-12-29 04:52:14,332: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-2-66] succeeded in 3.258127300068736s: None
+[2026-12-29 04:52:14,639: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-2-67] received
+[2026-12-29 04:52:17,916: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-2-67] succeeded in 3.273489800048992s: None
+[2026-12-29 04:52:18,224: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-2-68] received
+[2026-12-29 04:52:21,705: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-2-68] succeeded in 3.4785633999854326s: None
+[2026-12-29 04:52:21,922: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-2-71] received
+[2026-12-29 04:52:25,391: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-2-71] succeeded in 3.4295687000267208s: None
+[2026-12-29 04:52:25,738: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-2-73] received
+[2026-12-29 04:52:29,282: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-2-73] succeeded in 3.5031830000225455s: None
+[2026-12-29 04:52:29,500: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-2-74] received
+[2026-12-29 04:52:32,969: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-2-74] succeeded in 3.4651523001957685s: None
+[2026-12-29 04:52:33,277: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-2-61] received
+[2026-12-29 04:52:36,655: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-2-61] succeeded in 3.3766958999913186s: None
+[2026-12-29 04:52:36,963: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-2-79] received
+[2026-12-29 04:52:40,345: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-2-79] succeeded in 3.38140150019899s: None
+[2026-12-29 04:52:40,557: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-2-56] received
+[2026-12-29 04:52:44,028: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-2-56] succeeded in 3.469533500028774s: None
+[2026-12-29 04:52:44,242: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-3-78] received
+[2026-12-29 04:52:47,893: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-3-78] succeeded in 3.6474429999943823s: None
+[2026-12-29 04:52:48,109: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-3-58] received
+[2026-12-29 04:52:51,606: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-3-58] succeeded in 3.455879900138825s: None
+[2026-12-29 04:52:51,955: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-3-76] received
+[2026-12-29 04:52:55,599: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-3-76] succeeded in 3.6409135998692364s: None
+[2026-12-29 04:52:55,947: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-3-77] received
+[2026-12-29 04:52:59,455: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-3-77] succeeded in 3.5043158000335097s: None
+[2026-12-29 04:52:59,675: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-3-54] received
+[2026-12-29 04:53:03,280: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-3-54] succeeded in 3.564522699918598s: None
+[2026-12-29 04:53:03,497: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-3-66] received
+[2026-12-29 04:53:06,865: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-3-66] succeeded in 3.3524062000215054s: None
+[2026-12-29 04:53:07,081: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-3-67] received
+[2026-12-29 04:53:10,652: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-3-67] succeeded in 3.53012889996171s: None
+[2026-12-29 04:53:10,864: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-3-68] received
+[2026-12-29 04:53:14,202: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-3-68] succeeded in 3.336763700004667s: None
+[2026-12-29 04:53:14,467: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-3-71] received
+[2026-12-29 04:53:18,230: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-3-71] succeeded in 3.723182100104168s: None
+[2026-12-29 04:53:18,543: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-3-73] received
+[2026-12-29 04:53:22,327: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-3-73] succeeded in 3.74156599980779s: None
+[2026-12-29 04:53:22,715: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-3-74] received
+[2026-12-29 04:53:27,549: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-3-74] succeeded in 4.833090899977833s: None
+[2026-12-29 04:53:27,825: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-3-61] received
+[2026-12-29 04:53:31,201: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-3-61] succeeded in 3.335778900189325s: None
+[2026-12-29 04:53:31,475: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-3-79] received
+[2026-12-29 04:53:35,127: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-3-79] succeeded in 3.6493317999411374s: None
+[2026-12-29 04:53:35,474: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-3-56] received
+[2026-12-29 04:53:38,879: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-3-56] succeeded in 3.3951656999997795s: None
+[2026-12-29 04:53:39,264: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-4-58] received
+[2026-12-29 04:53:42,602: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-4-58] succeeded in 3.2976161998230964s: None
+[2026-12-29 04:53:42,948: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-4-76] received
+[2026-12-29 04:53:46,390: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-4-76] succeeded in 3.416293299989775s: None
+[2026-12-29 04:53:46,643: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-4-78] received
+[2026-12-29 04:53:50,077: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-4-78] succeeded in 3.4299151999875903s: None
+[2026-12-29 04:53:50,288: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-4-77] received
+[2026-12-29 04:53:53,785: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-4-77] succeeded in 3.4945215999614447s: None
+[2026-12-29 04:53:54,124: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-4-54] received
+[2026-12-29 04:53:57,859: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-4-54] succeeded in 3.694455899996683s: None
+[2026-12-29 04:53:58,208: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-4-66] received
+[2026-12-29 04:54:01,853: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-4-66] succeeded in 3.603825099999085s: None
+[2026-12-29 04:54:02,203: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-4-67] received
+[2026-12-29 04:54:05,573: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-4-67] succeeded in 3.328134800074622s: None
+[2026-12-29 04:54:05,787: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-4-68] received
+[2026-12-29 04:54:09,225: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-4-68] succeeded in 3.4376772998366505s: None
+[2026-12-29 04:54:09,441: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-4-71] received
+[2026-12-29 04:54:13,015: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-4-71] succeeded in 3.533607400022447s: None
+[2026-12-29 04:54:13,228: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-4-73] received
+[2026-12-29 04:54:16,630: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-4-73] succeeded in 3.4013503999449313s: None
+[2026-12-29 04:54:16,934: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-4-74] received
+[2026-12-29 04:54:20,286: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-4-74] succeeded in 3.350439599948004s: None
+[2026-12-29 04:54:20,500: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-4-61] received
+[2026-12-29 04:54:24,112: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-4-61] succeeded in 3.6109337999951094s: None
+[2026-12-29 04:54:24,377: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-4-79] received
+[2026-12-29 04:54:27,965: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-4-79] succeeded in 3.545973200118169s: None
+[2026-12-29 04:54:28,178: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-4-56] received
+[2026-12-29 04:54:31,755: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-4-56] succeeded in 3.5740788001567125s: None
+[2026-12-29 04:54:32,053: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-5-58] received
+[2026-12-29 04:54:35,748: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-5-58] succeeded in 3.6543719000183046s: None
+[2026-12-29 04:54:35,984: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-5-76] received
+[2026-12-29 04:54:39,640: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-5-76] succeeded in 3.6526568999979645s: None
+[2026-12-29 04:54:39,856: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-5-77] received
+[2026-12-29 04:54:43,411: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-5-77] succeeded in 3.545414699940011s: None
+[2026-12-29 04:54:43,663: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-5-78] received
+[2026-12-29 04:54:47,014: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-5-78] succeeded in 3.31073040002957s: None
+[2026-12-29 04:54:47,229: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-5-66] received
+[2026-12-29 04:54:50,698: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-5-66] succeeded in 3.4286805998999625s: None
+[2026-12-29 04:54:50,910: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-5-67] received
+[2026-12-29 04:54:54,385: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-5-67] succeeded in 3.472133900038898s: None
+[2026-12-29 04:54:54,733: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-5-68] received
+[2026-12-29 04:54:58,151: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-5-68] succeeded in 3.416884599952027s: None
+[2026-12-29 04:54:58,441: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-5-71] received
+[2026-12-29 04:55:01,860: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-5-71] succeeded in 3.379186099860817s: None
+[2026-12-29 04:55:02,093: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-5-73] received
+[2026-12-29 04:55:05,649: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-5-73] succeeded in 3.514994899975136s: None
+[2026-12-29 04:55:05,866: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-5-74] received
+[2026-12-29 04:55:09,438: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-5-74] succeeded in 3.570357099873945s: None
+[2026-12-29 04:55:10,030: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-5-61] received
+[2026-12-29 04:55:13,637: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-5-61] succeeded in 3.567091600038111s: None
+[2026-12-29 04:55:13,949: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-5-79] received
+[2026-12-29 04:55:17,630: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-5-79] succeeded in 3.6393494000658393s: None
+[2026-12-29 04:55:17,987: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-5-54] received
+[2026-12-29 04:55:21,316: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-5-54] succeeded in 3.28868420002982s: None
+[2026-12-29 04:55:21,661: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-5-56] received
+[2026-12-29 04:55:25,208: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-5-56] succeeded in 3.507811199873686s: None
+[2026-12-29 04:55:25,556: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-6-58] received
+[2026-12-29 04:55:28,871: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-6-58] succeeded in 3.2745030999649316s: None
+[2026-12-29 04:55:29,171: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-6-76] received
+[2026-12-29 04:55:32,785: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-6-76] succeeded in 3.573834199924022s: None
+[2026-12-29 04:55:33,133: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-6-77] received
+[2026-12-29 04:55:36,676: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-6-77] succeeded in 3.5003080999013036s: None
+[2026-12-29 04:55:36,891: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-6-78] received
+[2026-12-29 04:55:40,364: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-6-78] succeeded in 3.4428484002128243s: None
+[2026-12-29 04:55:40,894: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-6-71] received
+[2026-12-29 04:55:44,152: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-6-71] succeeded in 3.2567607001401484s: None
+[2026-12-29 04:55:44,363: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-6-73] received
+[2026-12-29 04:55:47,936: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-6-73] succeeded in 3.5699902998749167s: None
+[2026-12-29 04:55:48,218: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-6-74] received
+[2026-12-29 04:55:51,627: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-6-74] succeeded in 3.4085534000769258s: None
+[2026-12-29 04:55:51,977: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-6-61] received
+[2026-12-29 04:55:55,212: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-6-61] succeeded in 3.2318461001850665s: None
+[2026-12-29 04:55:55,428: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-6-79] received
+[2026-12-29 04:55:58,898: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-6-79] succeeded in 3.4288267998490483s: None
+[2026-12-29 04:55:59,115: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-6-54] received
+[2026-12-29 04:56:02,789: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-6-54] succeeded in 3.6317567999940366s: None
+[2026-12-29 04:56:03,150: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-6-68] received
+[2026-12-29 04:56:06,680: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-6-68] succeeded in 3.508111899951473s: None
+[2026-12-29 04:56:06,893: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-6-56] received
+[2026-12-29 04:56:10,571: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-6-56] succeeded in 3.677224899875s: None
+[2026-12-29 04:56:10,843: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-58] received
+[2026-12-29 04:56:14,157: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-58] succeeded in 3.312562699895352s: None
+[2026-12-29 04:56:14,372: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-76] received
+[2026-12-29 04:56:17,605: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-76] succeeded in 3.1914756998885423s: None
+[2026-12-29 04:56:17,817: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-77] received
+[2026-12-29 04:56:21,221: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-77] succeeded in 3.4030202999711037s: None
+[2026-12-29 04:56:21,439: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-78] received
+[2026-12-29 04:56:24,772: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-78] succeeded in 3.326235600048676s: None
+[2026-12-29 04:56:24,983: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-73] received
+[2026-12-29 04:56:27,946: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-73] succeeded in 2.9614762000273913s: None
+[2026-12-29 04:56:28,155: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-74] received
+[2026-12-29 04:56:31,956: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-74] succeeded in 3.799248999916017s: None
+[2026-12-29 04:56:32,181: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-61] received
+[2026-12-29 04:56:35,353: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-61] succeeded in 3.1585214999504387s: None
+[2026-12-29 04:56:35,660: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-79] received
+[2026-12-29 04:56:38,937: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-79] succeeded in 3.2617993000894785s: None
+[2026-12-29 04:56:39,251: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-54] received
+[2026-12-29 04:56:42,624: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-54] succeeded in 3.371212299913168s: None
+[2026-12-29 04:56:42,973: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-56] received
+[2026-12-29 04:56:46,412: INFO/MainProcess] Task app.workers.tasks_workflow.process_workflow[drive-0-56] succeeded in 3.4286988000385463s: None

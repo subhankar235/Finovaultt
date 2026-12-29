@@ -15,9 +15,12 @@ async def verify_with_bank(bank_name: str, fdr_number: str, holder: str) -> Bank
         return BankVerifyResponse(found=False,verification_status='unsupported_bank',
             verification_message=f'The demo gateway does not support {bank_name}; independent bank verification is not configured.')
     settings = get_settings()
-    timeout_seconds = max(1.0, float(settings.mock_bank_timeout_seconds))
-    retry_count = max(1, int(settings.mock_bank_retries))
-    retry_backoff = max(0.0, float(settings.mock_bank_retry_backoff_seconds))
+    # Keep the demo-bank call inside the workflow node timeout. The configured
+    # values are clamped so a slow/unavailable gateway cannot block the worker
+    # (and every later FDR) for minutes before the local fallback is tried.
+    timeout_seconds = min(max(1.0, float(settings.mock_bank_timeout_seconds)), 5.0)
+    retry_count = min(max(1, int(settings.mock_bank_retries)), 2)
+    retry_backoff = min(max(0.0, float(settings.mock_bank_retry_backoff_seconds)), 2.0)
     last_error = None
     for attempt in range(1, retry_count + 1):
         try:

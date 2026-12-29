@@ -75,7 +75,7 @@ def test_icici_demo_record_is_supported_by_verification_service(monkeypatch):
             'maturity_date':'2026-04-05','holder_name':'MR. ARJUN VERMA / MRS. POOJA VERMA'}
 
     class Client:
-        def __init__(self, timeout): assert timeout==20
+        def __init__(self, timeout): assert timeout==5
         async def __aenter__(self): return self
         async def __aexit__(self, *args): pass
         async def post(self, url, json):
@@ -96,7 +96,7 @@ def test_supported_bank_no_match_is_distinguished_from_unsupported(monkeypatch):
         def json(self): return {'found':False}
 
     class Client:
-        def __init__(self, timeout): assert timeout==20
+        def __init__(self, timeout): assert timeout==5
         async def __aenter__(self): return self
         async def __aexit__(self, *args): pass
         async def post(self, url, json):
@@ -120,7 +120,7 @@ def test_remote_no_match_is_not_overridden_by_exact_local_fixture(monkeypatch):
 
     class Client:
         def __init__(self, timeout):
-            assert timeout == 20
+            assert timeout == 5
         async def __aenter__(self):
             return self
         async def __aexit__(self, *args):
@@ -143,7 +143,7 @@ def test_gateway_transport_failure_retries_before_local_fixture(monkeypatch):
 
     class Client:
         def __init__(self, timeout):
-            assert timeout == 20
+            assert timeout == 5
         async def __aenter__(self):
             return self
         async def __aexit__(self, *args):
@@ -162,6 +162,6 @@ def test_gateway_transport_failure_retries_before_local_fixture(monkeypatch):
         '2024FD12345678',
         'MR. ROHIT MEHRA / MRS. NEHA MEHRA',
     ))
-    assert attempts['count'] == 6
+    assert attempts['count'] == 2
     assert result.found is True
     assert result.verification_status == 'matched'
