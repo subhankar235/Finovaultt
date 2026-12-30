@@ -6,7 +6,7 @@ import json
 import logging
 from datetime import datetime, timedelta, timezone
 import httpx
-from sqlalchemy import select, func
+from sqlalchemy import select, func, or_
 from app.core.database import SessionLocal
 from .celery_app import celery_app, run_async_task
 from app.core.enums import (AuthorizationState, ExecutionState, FDRStatus, TrustBadge,
@@ -36,6 +36,8 @@ from app.integrations import storage_client
 logger = logging.getLogger(__name__)
 MAX_NODE_FAILURES = 8
 LEASE_SECONDS = 240
+STALE_WAKE_SECONDS = 30
+MAX_NODE_STEPS = len(NODES) + 2
 
 
 class InputFailure(Exception): pass
@@ -71,7 +73,7 @@ def recover_expired_leases() -> int:
 async def _recover_expired_leases() -> int:
     """Requeue lost workflow deliveries and executions whose worker lease expired."""
     now = _utcnow()
-    stale_delivery_before = now - timedelta(seconds=60)
+    stale_delivery_before = now - timedelta(seconds=STALE_WAKE_SECONDS)
     async with SessionLocal() as session:
         rows = list((await session.scalars(select(WorkflowInstance).where(
             WorkflowInstance.execution_state.in_([ExecutionState.RUNNING.value, ExecutionState.RETRYING.value]),
@@ -88,54 +90,92 @@ async def _recover_expired_leases() -> int:
                 await record(session, None, 'workflow_node_execution', node.id, 'WORKER_LOST', 'scheduler',
                     {'status': ['running','failed'], 'error_code': [None,'LEASE_EXPIRED']},
                     actor_type='system', institution_id=instance.institution_id)
+            previous_state = instance.execution_state
             instance.execution_state = ExecutionState.RETRYING.value
             instance.worker_lease_until = None
             await enqueue_outbox(session, str(instance.id), 'WORKFLOW_WAKE',
                 {'workflow_instance_id': instance.id, 'recovered_lease': True},
                 f'workflow:{instance.id}:version:{instance.version}:lease-recovery:{int(now.timestamp())}')
             await record(session, None, 'workflow', instance.id, 'WORKER_LEASE_EXPIRED', 'scheduler',
-                {'execution_state': [ExecutionState.RUNNING.value, ExecutionState.RETRYING.value]},
+                {'execution_state': [previous_state, ExecutionState.RETRYING.value]},
                 actor_type='system', institution_id=instance.institution_id)
         # The outbox can confirm that Redis accepted a task, but not that a worker
-        # actually began it. Re-arm old wake events for untouched workflows so a
-        # missing/stopped consumer cannot leave commands waiting forever.
-        stale_wake_aggregates = list((await session.scalars(select(OutboxEvent.aggregate_id).where(
-            OutboxEvent.event_type == 'WORKFLOW_WAKE',
-            OutboxEvent.status == 'sent',
-            OutboxEvent.sent_at <= stale_delivery_before,
-        ))).all())
-        stale_workflow_ids = {
-            int(value) for value in stale_wake_aggregates if str(value).isdigit()
-        }
-        not_started = list((await session.scalars(select(WorkflowInstance).where(
-            WorkflowInstance.execution_state == ExecutionState.NOT_STARTED.value,
-            WorkflowInstance.id.in_(stale_workflow_ids or {-1}),
-        ).with_for_update(skip_locked=True).limit(100))).all())
+        # actually began it. Re-arm stale sent/dead wakes and create fresh wakes
+        # for orphaned active workflows so a missing consumer or lost broker
+        # message cannot leave verification waiting forever.
+        active = list((await session.scalars(select(WorkflowInstance).where(
+            WorkflowInstance.execution_state.in_([
+                ExecutionState.NOT_STARTED.value,
+                ExecutionState.RUNNING.value,
+                ExecutionState.RETRYING.value,
+            ]),
+            or_(WorkflowInstance.worker_lease_until.is_(None),
+                WorkflowInstance.worker_lease_until <= now),
+        ).order_by(WorkflowInstance.updated_at, WorkflowInstance.id)
+          .with_for_update(skip_locked=True).limit(200))).all())
         requeued = 0
-        for instance in not_started:
+        for instance in active:
+            if instance.next_wake_at and _aware(instance.next_wake_at) > now:
+                continue
             has_node_execution = await session.scalar(select(WorkflowNodeExecution.id).where(
                 WorkflowNodeExecution.workflow_instance_id == instance.id,
             ).limit(1))
-            if has_node_execution:
+            if instance.execution_state == ExecutionState.NOT_STARTED.value and has_node_execution:
                 continue
-            wake = await session.scalar(select(OutboxEvent).where(
+            wakes = list((await session.scalars(select(OutboxEvent).where(
                 OutboxEvent.aggregate_id == str(instance.id),
                 OutboxEvent.event_type == 'WORKFLOW_WAKE',
-                OutboxEvent.status == 'sent',
-                OutboxEvent.sent_at <= stale_delivery_before,
-            ).order_by(OutboxEvent.id.desc()).with_for_update().limit(1))
-            if not wake:
+            ).order_by(OutboxEvent.id.desc()).limit(5))).all())
+            latest = wakes[0] if wakes else None
+            if latest and latest.status in {'pending', 'failed', 'processing'}:
                 continue
-            wake.status = 'pending'
-            wake.next_attempt_at = now
-            wake.sent_at = None
-            wake.last_error = 'Requeued: workflow remained not_started after broker publish.'
-            await record(
-                session, None, 'outbox_event', wake.id, 'WORKFLOW_WAKE_REQUEUED',
-                'scheduler', {'status': ['sent', 'pending']},
-                actor_type='system', institution_id=instance.institution_id,
+            if instance.execution_state == ExecutionState.NOT_STARTED.value and not has_node_execution:
+                has_scan = await session.scalar(select(Document.id).where(
+                    Document.fdr_id == instance.fdr_id,
+                    Document.doc_type == 'fdr_scan',
+                ).limit(1))
+                if not has_scan:
+                    continue
+            stale_wake = bool(latest) and (
+                latest.status == 'dead'
+                or (latest.status == 'sent' and (
+                    latest.sent_at is None
+                    or _aware(latest.sent_at) <= stale_delivery_before
+                ))
             )
-            requeued += 1
+            if stale_wake and latest:
+                previous_status = latest.status
+                if latest.status == 'dead':
+                    latest.attempts = 0
+                latest.status = 'pending'
+                latest.next_attempt_at = now
+                latest.sent_at = None
+                latest.last_error = (
+                    'Requeued: workflow remained not_started after broker publish.'
+                    if instance.execution_state == ExecutionState.NOT_STARTED.value
+                    else 'Requeued: workflow made no progress after broker publish.'
+                )
+                await record(
+                    session, None, 'outbox_event', latest.id, 'WORKFLOW_WAKE_REQUEUED',
+                    'scheduler', {'status': [previous_status, 'pending']},
+                    actor_type='system', institution_id=instance.institution_id,
+                )
+                requeued += 1
+            elif latest is None:
+                updated = _aware(instance.updated_at) if instance.updated_at else None
+                if updated is not None and updated > stale_delivery_before:
+                    continue
+                await enqueue_outbox(
+                    session, str(instance.id), 'WORKFLOW_WAKE',
+                    {'workflow_instance_id': instance.id, 'recovery': True},
+                    f'workflow:{instance.id}:version:{instance.version}:recovery:{int(now.timestamp() // STALE_WAKE_SECONDS)}',
+                )
+                await record(
+                    session, None, 'workflow', instance.id, 'WORKFLOW_WAKE_RECOVERED',
+                    'scheduler', {'execution_state': [instance.execution_state, instance.execution_state]},
+                    actor_type='system', institution_id=instance.institution_id,
+                )
+                requeued += 1
         timers = list((await session.scalars(select(WorkflowInstance).where(
             WorkflowInstance.execution_state == ExecutionState.WAITING_EVENT.value,
             WorkflowInstance.next_wake_at.is_not(None), WorkflowInstance.next_wake_at <= now)
@@ -193,15 +233,28 @@ async def _claim_next_node(workflow_id: int):
             await session.commit(); return None
         if instance.worker_lease_until and _aware(instance.worker_lease_until) > now:
             await session.commit(); return None
-        if instance.worker_lease_until:
-            expired_node = await session.scalar(select(WorkflowNodeExecution).where(
-                WorkflowNodeExecution.workflow_instance_id == instance.id,
-                WorkflowNodeExecution.node_key == instance.current_node,
-                WorkflowNodeExecution.status == 'running').order_by(WorkflowNodeExecution.attempt.desc()).limit(1))
-            if expired_node:
-                expired_node.status = 'failed'; expired_node.finished_at = now
-                expired_node.error_class = 'WORKER_LOST'; expired_node.error_code = 'LEASE_EXPIRED'
-                expired_node.error_message = 'Workflow task was redelivered after its lease expired.'
+        if instance.next_wake_at and _aware(instance.next_wake_at) > now:
+            await session.commit(); return None
+        stale_node = await session.scalar(select(WorkflowNodeExecution).where(
+            WorkflowNodeExecution.workflow_instance_id == instance.id,
+            WorkflowNodeExecution.node_key == instance.current_node,
+            WorkflowNodeExecution.status == 'running').order_by(WorkflowNodeExecution.attempt.desc()).limit(1))
+        if stale_node:
+            previous_code = stale_node.error_code
+            stale_node.status = 'failed'; stale_node.finished_at = now
+            stale_node.error_class = 'WORKER_LOST'
+            stale_node.error_code = 'LEASE_EXPIRED' if instance.worker_lease_until else 'WORKER_LOST'
+            stale_node.error_message = (
+                'Workflow task was redelivered after its lease expired.'
+                if instance.worker_lease_until
+                else 'Workflow task was recovered after its worker stopped before completion.'
+            )
+            await record(session, None, 'workflow_node_execution', stale_node.id, 'WORKER_LOST', 'worker',
+                {'status': ['running', 'failed'], 'error_code': [previous_code, stale_node.error_code]},
+                actor_type='system', institution_id=instance.institution_id)
+        previous_execution_state = instance.execution_state
+        previous_current_node = instance.current_node
+        previous_worker_lease = instance.worker_lease_until
         if instance.execution_state == ExecutionState.NOT_STARTED.value:
             lifecycle, execution = workflow_transition(instance, 'START')
             if lifecycle: instance.lifecycle_state = lifecycle
@@ -243,6 +296,7 @@ async def _claim_next_node(workflow_id: int):
             replay_of_id=instance.replay_from_execution_id,
             actor_user_id=instance.replay_requested_by, reason=instance.replay_reason)
         instance.current_node = node
+        instance.next_wake_at = None
         instance.replay_from_execution_id = None
         instance.replay_requested_by = None
         instance.replay_reason = None
@@ -253,6 +307,18 @@ async def _claim_next_node(workflow_id: int):
         instance.version += 1
         session.add(run)
         await session.flush()
+        await record(
+            session, None, 'workflow', instance.id, 'WORKFLOW_NODE_CLAIMED', 'worker',
+            {
+                'execution_state': [previous_execution_state, instance.execution_state],
+                'current_node': [previous_current_node, node],
+                'worker_lease_until': [
+                    previous_worker_lease.isoformat() if previous_worker_lease else None,
+                    instance.worker_lease_until.isoformat(),
+                ],
+            },
+            actor_type='system', institution_id=instance.institution_id,
+        )
         await record(session, None, 'workflow_node_execution', run.id, 'NODE_STARTED', 'worker',
             {'node_key': [None, node], 'attempt': [None, attempt]}, actor_type='system',
             institution_id=instance.institution_id)
@@ -574,8 +640,12 @@ async def _finish_node(claim: dict, output: dict, branch: str | None):
         await publish(session,instance.id,'node.succeeded',{'node_execution_id':node.id,
             'node_key':node.node_key,'attempt':node.attempt,'duration_ms':node.duration_ms},
             f'workflow-node:{node.id}:succeeded')
+        previous_worker_lease = instance.worker_lease_until
         instance.worker_lease_until = None
         instance.updated_at = now
+        previous_execution_state = instance.execution_state
+        previous_current_node = instance.current_node
+        previous_lifecycle_state = instance.lifecycle_state
         fdr = await session.get(FDR, instance.fdr_id)
         if node.node_key == 'route_case' or branch == 'correction':
             if branch == 'correction':
@@ -650,13 +720,25 @@ async def _finish_node(claim: dict, output: dict, branch: str | None):
             following = next_node(node.node_key, branch, instance.workflow_version)
             instance.current_node = following
             instance.version += 1
-            if following:
-                await enqueue_outbox(session, str(instance.id), 'WORKFLOW_WAKE',
-                    {'workflow_instance_id': instance.id, 'after_node_execution_id': node.id},
-                    f'workflow:{instance.id}:execution:{instance.execution_version}:after-node:{node.id}')
+            # The current worker invocation continues directly into the next
+            # node. If this process stops before claiming it, stale-workflow
+            # recovery re-arms a wake using the persisted current_node state.
             await publish(session,instance.id,'state.changed',{'lifecycle_state':instance.lifecycle_state,
                 'execution_state':instance.execution_state,'current_node':instance.current_node},
                 f'workflow:{instance.id}:state:{instance.version}:{instance.execution_state}:{instance.current_node or "waiting"}')
+        await record(
+            session, None, 'workflow', instance.id, 'WORKFLOW_NODE_FINISHED', 'worker',
+            {
+                'execution_state': [previous_execution_state, instance.execution_state],
+                'lifecycle_state': [previous_lifecycle_state, instance.lifecycle_state],
+                'current_node': [previous_current_node, instance.current_node],
+                'worker_lease_until': [
+                    previous_worker_lease.isoformat() if previous_worker_lease else None,
+                    None,
+                ],
+            },
+            actor_type='system', institution_id=instance.institution_id,
+        )
         if node.node_key == 'route_case' or branch == 'correction':
             from app.services.command_workflow_service import mark_workflow_reference_finished
             await mark_workflow_reference_finished(session, instance.id)
@@ -670,6 +752,9 @@ async def _fail_node(claim: dict, exc: Exception):
             WorkflowInstance.id == claim['workflow_id']).with_for_update())
         node = await session.get(WorkflowNodeExecution, claim['run_id'])
         if not instance or not node: return
+        previous_execution_state = instance.execution_state
+        previous_lifecycle_state = instance.lifecycle_state
+        previous_current_node = instance.current_node
         node.status = 'failed'; node.finished_at = now
         node.duration_ms = max(0, int((now - _aware(node.started_at)).total_seconds() * 1000))
         node.error_class = 'INPUT' if isinstance(exc, InputFailure) else 'TRANSIENT' if isinstance(exc, TransientFailure) else 'PERMANENT'
@@ -681,10 +766,12 @@ async def _fail_node(claim: dict, exc: Exception):
             WorkflowNodeExecution.node_key == node.node_key))) or 1)
         if isinstance(exc, TransientFailure) and attempts < NODES[node.node_key].max_attempts:
             _, instance.execution_state = workflow_transition(instance, 'TRANSIENT_FAILURE')
-            instance.next_wake_at = now + timedelta(seconds=min(NODES[node.node_key].retry_base_seconds * (2 ** (attempts - 1)), 300))
+            retry_at = now + timedelta(seconds=min(NODES[node.node_key].retry_base_seconds * (2 ** (attempts - 1)), 300))
+            instance.next_wake_at = retry_at
             await enqueue_outbox(session, str(instance.id), 'WORKFLOW_WAKE',
                 {'workflow_instance_id': instance.id, 'retry_node': node.node_key},
-                f'workflow:{instance.id}:node:{node.node_key}:retry:{attempts}')
+                f'workflow:{instance.id}:node:{node.node_key}:retry:{attempts}',
+                not_before=retry_at)
         else:
             _, instance.execution_state = workflow_transition(instance, 'PERMANENT_FAILURE')
             instance.lifecycle_state = LifecycleState.VALIDATION_FAILED.value if isinstance(exc, InputFailure) else instance.lifecycle_state
@@ -698,6 +785,16 @@ async def _fail_node(claim: dict, exc: Exception):
         await record(session, None, 'workflow_node_execution', node.id, 'NODE_FAILED', 'worker',
             {'status': ['running','failed'], 'error_class': [None,node.error_class], 'error_code': [None,node.error_code]},
             actor_type='system', institution_id=instance.institution_id)
+        await record(
+            session, None, 'workflow', instance.id, 'WORKFLOW_NODE_FAILURE_HANDLED', 'worker',
+            {
+                'execution_state': [previous_execution_state, instance.execution_state],
+                'lifecycle_state': [previous_lifecycle_state, instance.lifecycle_state],
+                'current_node': [previous_current_node, instance.current_node],
+                'next_wake_at': [None, instance.next_wake_at.isoformat() if instance.next_wake_at else None],
+            },
+            actor_type='system', institution_id=instance.institution_id,
+        )
         await publish(session,instance.id,'node.failed',{'node_execution_id':node.id,
             'node_key':node.node_key,'error_code':node.error_code,'error_class':node.error_class},
             f'workflow-node:{node.id}:failed')
@@ -711,8 +808,11 @@ async def _fail_node(claim: dict, exc: Exception):
 
 
 async def _process_workflow(workflow_id: int):
-    # Bound one task invocation to prevent a worker monopolizing a slot.
-    for _ in range(3):
+    # Continue through every runnable node in one invocation instead of
+    # waiting for a new broker wake between nodes. This removes beat/queue
+    # round-trip latency while the per-node timeout and step bound still keep
+    # one invocation bounded.
+    for _ in range(MAX_NODE_STEPS):
         claim = await _claim_next_node(workflow_id)
         if not claim: return
         try:

@@ -199,7 +199,9 @@ async def validate_fdr(session: AsyncSession, fdr: FDR,
     # OCR candidates are never promoted to external or human verification. Exact numeric/date
     # fields use typed comparisons; text is normalized only for whitespace/case.
     for field in ('fdr_number','bank_name','branch','holder','amount','issue_date','maturity_date'):
-        actual = extracted.get('holder_name') if field == 'holder' else extracted.get(field)
+        # ExtractionResult stores the holder under 'holder'; older payloads may
+        # use 'holder_name'. Accept either so a readable holder is actually compared.
+        actual = (extracted.get('holder') or extracted.get('holder_name')) if field == 'holder' else extracted.get(field)
         expected = declared.get(field)
         if actual is None:
             if extraction and expected is not None:

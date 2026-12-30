@@ -7,6 +7,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.core.database import Base
 from app.models import FDR, Institution, User
+from app.models.document import Document
 from app.models.workflow import (
     CommandExecution, CommandTaskExecution, CommandWorkflowReference,
     OutboxEvent, VerificationRun, WorkflowInstance,
@@ -261,6 +262,25 @@ def test_recovery_requeues_stale_broker_accepted_wake_without_worker_start(monke
             )
             session.add(fdr)
             await session.flush()
+            uploader = User(
+                email='wake-uploader@example.test',
+                full_name='Wake Uploader',
+                password_hash='unused',
+                role='institution',
+                institution_id=institution.id,
+                status='active',
+                is_active=True,
+            )
+            session.add(uploader)
+            await session.flush()
+            session.add(Document(
+                fdr_id=fdr.id,
+                doc_type='fdr_scan',
+                s3_key='wake/test.pdf',
+                content_type='application/pdf',
+                uploaded_by=uploader.id,
+                version_no=1,
+            ))
             workflow = WorkflowInstance(
                 fdr_id=fdr.id,
                 institution_id=institution.id,

@@ -165,3 +165,29 @@ def test_gateway_transport_failure_retries_before_local_fixture(monkeypatch):
     assert attempts['count'] == 2
     assert result.found is True
     assert result.verification_status == 'matched'
+
+
+def test_gateway_fallback_tolerates_reference_whitespace_and_case(monkeypatch):
+    class Client:
+        def __init__(self, timeout):
+            pass
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            pass
+        async def post(self, url, json):
+            raise bank_service.httpx.ConnectError('gateway unreachable')
+
+    monkeypatch.setattr(bank_service.httpx, 'AsyncClient', Client)
+    async def no_sleep(_delay):
+        return None
+    monkeypatch.setattr(bank_service.asyncio, 'sleep', no_sleep)
+
+    result = asyncio.run(verify_with_bank(
+        'State Bank of India',
+        '  sbifd20240123456 ',
+        'MR. VIKRAM KUMAR SINGH / MRS. ANJALI SINGH',
+    ))
+    assert result.found is True
+    assert result.verification_status == 'matched'
+    assert result.holder == 'MR. VIKRAM KUMAR SINGH / MRS. ANJALI SINGH'

@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { client } from '../../api/client';
 import { EmptyState, ErrorState, LoadingState, useToast } from '../../components/common/PageStates';
+import { fieldLabel, isRegistryDuplicate, observationSummary, severityLabel, sourceLabel } from '../../utils/discrepancies';
 
 export default function DiscrepancyBoard() {
   const queryClient = useQueryClient();
@@ -29,11 +30,12 @@ export default function DiscrepancyBoard() {
             : <div className="space-y-3">{query.data.map((item) => (
               <article key={item.id} className="flex flex-wrap items-center justify-between gap-4 rounded-xl border bg-white p-4">
                 <div>
-                  <b className="capitalize">{item.field.replaceAll('_', ' ')}</b>
-                  <p className="mt-1 text-sm text-slate-600">Declared {item.declared_value} · found {item.extracted_value} · {item.source}</p>
+                  <b>{fieldLabel(item.field)}</b>
+                  <p className="mt-1 text-sm text-slate-600">{observationSummary(item)}</p>
+                  <p className="mt-1 text-xs text-slate-500">Checked by: {sourceLabel(item.source)}</p>
                 </div>
                 <div className="flex items-center gap-3">
-                  <span className="rounded bg-red-50 px-2 py-1 text-xs uppercase text-red-700">{item.severity}</span>
+                  <span className={`rounded px-2 py-1 text-xs font-medium ${isRegistryDuplicate(item) ? 'bg-amber-50 text-amber-800' : item.severity === 'high' ? 'bg-red-50 text-red-700' : 'bg-amber-50 text-amber-800'}`}>{isRegistryDuplicate(item) ? 'Registry warning' : severityLabel(item.severity)}</span>
                   <button disabled={resolve.isPending} onClick={() => resolve.mutate(item.id)} className="rounded border px-3 py-1.5 text-sm disabled:opacity-50">Resolve</button>
                 </div>
               </article>

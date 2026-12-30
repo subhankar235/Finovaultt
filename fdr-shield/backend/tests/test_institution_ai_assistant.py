@@ -239,9 +239,12 @@ def test_dispatch_result_structure():
 # ---------------------------------------------------------------------------
 
 def test_institution_llm_providers_empty_without_config():
-    """No providers when institutional LLM is not configured."""
-    from app.core.config import get_settings
-    settings = get_settings()
+    """No providers when institutional LLM is not configured (independent of .env)."""
+    from types import SimpleNamespace
+    settings = SimpleNamespace(
+        institution_groq_base_url='', institution_groq_api_key='', institution_groq_model='',
+        institution_gemini_api_key='', institution_gemini_model='',
+    )
     providers = institution_llm_providers(settings)
     assert providers == []
 
@@ -254,8 +257,11 @@ def test_institution_llm_error_message():
     assert 'api' not in msg.lower()
 
 
-def test_generate_institution_reply_disabled():
+def test_generate_institution_reply_disabled(monkeypatch):
     """When institution AI is disabled, returns deterministic fallback."""
+    from types import SimpleNamespace
+    import app.services.institution_llm_service as llm_service
+    monkeypatch.setattr(llm_service, 'get_settings', lambda: SimpleNamespace(institution_ai_enabled=False))
     async def run():
         reply, source = await generate_institution_reply(
             question='What is my FDR status?',
@@ -266,8 +272,15 @@ def test_generate_institution_reply_disabled():
     assert source == 'deterministic-institution-fallback'
 
 
-def test_generate_institution_reply_with_results():
+def test_generate_institution_reply_with_results(monkeypatch):
     """Grounded reply uses actual tool results."""
+    from types import SimpleNamespace
+    import app.services.institution_llm_service as llm_service
+    monkeypatch.setattr(
+        llm_service,
+        'get_settings',
+        lambda: SimpleNamespace(institution_ai_enabled=False),
+    )
     tool_results = [
         {
             'tool_name': 'get_case_state',

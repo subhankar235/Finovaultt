@@ -36,26 +36,42 @@ async def compare_records(declared: dict, ocr: OcrResult | None, bank: BankVerif
     return result
 
 
+def _value_key(field, declared, extracted):
+    def norm(value): return str(value).strip().casefold() if value is not None else ''
+    return (field, norm(declared), norm(extracted))
+
+
 async def persist_discrepancies(session: AsyncSession, fdr_id: int, items: list[DiscrepancyOut],
                                 validation_findings: list | None = None) -> None:
     # Replace unresolved rows for this verification pass; retain resolved history.
     await session.execute(delete(Discrepancy).where(Discrepancy.fdr_id==fdr_id,Discrepancy.resolved.is_(False)))
-    rows=[]
-    seen=set()
+    rows = {}
     for finding in items:
-        key=(finding.field,finding.source,finding.declared_value,finding.extracted_value)
-        if key in seen: continue
-        seen.add(key)
-        rows.append(Discrepancy(fdr_id=fdr_id,field=finding.field,declared_value=finding.declared_value or '',
-            extracted_value=finding.extracted_value or '',source=finding.source,severity=finding.severity,resolved=False))
-    for finding in validation_findings or []:
-        key=(finding.field,finding.source,finding.declared_value,finding.extracted_value)
-        if key in seen: continue
-        seen.add(key)
-        rows.append(Discrepancy(fdr_id=fdr_id,field=finding.field,declared_value=finding.declared_value or '',
+        # The comparison layer and some validation rules report the same field
+        # difference. Keep one row per field/declared/extracted value so a
+        # reviewer never sees the same mismatch twice.
+        key = ('value', *_value_key(finding.field, finding.declared_value, finding.extracted_value))
+        if key in rows:
+            continue
+        rows[key] = Discrepancy(fdr_id=fdr_id,field=finding.field,declared_value=finding.declared_value or '',
             extracted_value=finding.extracted_value or '',source=finding.source,severity=finding.severity,
-            rule_id=finding.rule_id,rule_version=finding.rule_version,resolved=False))
-    session.add_all(rows)
+            resolved=False)
+    for finding in validation_findings or []:
+        rule_id = getattr(finding, 'rule_id', None) or ''
+        if rule_id.startswith('declared_extracted_'):
+            # Same declared/extracted mismatch already produced by the
+            # comparison layer: replace it with the rule-attributed row.
+            key = ('value', *_value_key(finding.field, finding.declared_value, finding.extracted_value))
+        else:
+            # Rule findings (registry duplicate, required field, format/date
+            # rules) are distinct observations and keep their own rule key.
+            key = (f'rule:{rule_id}', *_value_key(finding.field, finding.declared_value, finding.extracted_value))
+        if key in rows and not rule_id.startswith('declared_extracted_'):
+            continue
+        rows[key] = Discrepancy(fdr_id=fdr_id,field=finding.field,declared_value=finding.declared_value or '',
+            extracted_value=finding.extracted_value or '',source=finding.source,severity=finding.severity,
+            rule_id=finding.rule_id,rule_version=finding.rule_version,resolved=False)
+    session.add_all(list(rows.values()))
 
 
 async def severity_for(field: str, declared: str, found: str) -> str:

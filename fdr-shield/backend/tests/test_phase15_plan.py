@@ -336,6 +336,7 @@ def test_verification_report_exposes_safe_ocr_workflow_diagnostics(monkeypatch):
             assert report['processing']=={
                 'execution_state':'failed',
                 'current_node':None,
+                'worker_busy':False,
                 'last_node':'extract_document',
                 'last_node_status':'failed',
                 'last_error_code':'TransientFailure',

@@ -99,3 +99,38 @@ def test_instruction_like_document_text_is_only_validated_as_untrusted_field_dat
                 for item in mismatch.discrepancies)
         await engine.dispose()
     asyncio.run(run())
+
+
+def test_extracted_holder_is_actually_compared():
+    async def run():
+        engine=create_async_engine('sqlite+aiosqlite:///:memory:',poolclass=StaticPool,
+            connect_args={'check_same_thread':False})
+        factory=async_sessionmaker(engine,expire_on_commit=False)
+        async with engine.begin() as conn: await conn.run_sync(Base.metadata.create_all)
+        today=date.today()
+        async with factory() as session:
+            institution=Institution(aicte_id='AICTE-HOLDER-1',name='Holder College',state='Delhi',
+                head_name='P',contact_email='holder@example.test',contact_phone='9000000013',status='active')
+            session.add(institution);await session.flush()
+            fdr=FDR(institution_id=institution.id,fdr_number='HOLDER-1',bank_name='SBI',branch='',amount=10,
+                issue_date=today-timedelta(days=5),maturity_date=today+timedelta(days=20),status='submitted',
+                trust_badge='self_declared',declared_data={'fdr_number':'HOLDER-1','bank_name':'SBI',
+                    'holder':'Holder College','amount':'10','issue_date':(today-timedelta(days=5)).isoformat(),
+                    'maturity_date':(today+timedelta(days=20)).isoformat()})
+            session.add(fdr);await session.flush()
+            doc=Document(id=31,fdr_id=fdr.id,doc_type='fdr_scan',s3_key='test',content_type='application/pdf',
+                uploaded_by=1,version_no=1)
+            base=dict(fdr_number='HOLDER-1',bank_name='SBI',amount=10,issue_date=today-timedelta(days=5),
+                maturity_date=today+timedelta(days=20),confidence=1)
+            matched=await validate_fdr(session,fdr,make_extraction_result(fdr,doc,
+                OcrResult(holder_name='Holder College',**base),'test'))
+            holder_findings=[item for item in matched.discrepancies if item.field=='holder']
+            assert holder_findings==[], holder_findings
+            changed=await validate_fdr(session,fdr,make_extraction_result(fdr,doc,
+                OcrResult(holder_name='Someone Else',**base),'test'))
+            holder_findings=[item for item in changed.discrepancies if item.field=='holder']
+            assert any(item.rule_id=='declared_extracted_holder_match'
+                and item.extracted_value=='Someone Else' for item in holder_findings)
+            assert not any(item.rule_id=='extraction_missing_field' for item in holder_findings)
+        await engine.dispose()
+    asyncio.run(run())

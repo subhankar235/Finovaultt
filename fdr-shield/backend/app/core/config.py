@@ -72,6 +72,14 @@ class Settings(BaseSettings):
     storage_backend: str = 'minio'
     storage_local_path: str = './var/fdr-documents'
     celery_task_always_eager: bool = False
+    # Safety net for deployments where a Celery worker/beat is missing or
+    # temporarily unreachable: web processes recover and continue durable
+    # workflows in-process. Celery/outbox remains the primary path; node claims
+    # use database leases so duplicate execution attempts are harmless.
+    inprocess_workflow_recovery_enabled: bool = True
+    inprocess_workflow_recovery_interval_seconds: float = 2.0
+    inprocess_workflow_recovery_grace_seconds: float = 3.0
+    inprocess_workflow_recovery_concurrency: int = 2
     cors_origins: str = 'http://localhost:5173'
     trusted_proxy_ips: str = ''
     command_llm_enabled: bool = False

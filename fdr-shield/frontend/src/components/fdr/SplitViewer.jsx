@@ -7,9 +7,10 @@ export default function SplitViewer({ fileUrl, fdr, report }) {
   const declared = fdr?.declared_data || {}, ocr = report?.ocr || {}, bank = report?.bank || {};
   const processing = report?.processing || {};
   const findings = report?.discrepancies || [];
-  // Registry duplicate alerts are not OCR/declaration mismatches.
+  // Registry duplicate alerts are not OCR/declaration mismatches; resolved
+  // findings stay in history but no longer highlight the evidence table.
   const mismatches = new Set(findings
-    .filter((item) => item.rule_id !== 'duplicate_instrument_reference')
+    .filter((item) => !item.resolved && item.rule_id !== 'duplicate_instrument_reference')
     .map((item) => item.field));
   const val = (field, value, missing = '—') => {
     if (value == null || value === '') return missing;
@@ -43,6 +44,7 @@ export default function SplitViewer({ fileUrl, fdr, report }) {
       : 'Bank verification was not confirmed. This does not establish whether the FDR is genuine.'
   );
   const formatStatus = String(ocr.document_format || 'not_checked').replace(/_/g, ' ');
+  const formatChecked = Boolean(ocr.document_format && ocr.document_format !== 'not_checked');
   const activeExecution = ['not_started', 'running', 'retrying'].includes(processing.execution_state);
   const extractionMessage = activeExecution
     ? 'Verification is queued or running; OCR results will appear when extraction finishes.'
@@ -55,6 +57,9 @@ export default function SplitViewer({ fileUrl, fdr, report }) {
           : processing.extraction_status === 'succeeded' && processing.extraction_confidence === 0
             ? 'OCR completed but could not read any fields from this scan. Use a clearer scan or enter the fields manually.'
             : 'No completed OCR result with a format assessment is available for this FDR. Retry verification with the scan currently on file.';
+  const formatNotice = ocr.format_reason || (ocr.confidence > 0
+    ? 'No document-format assessment was included with this OCR result.'
+    : extractionMessage);
 
   return <div className="grid min-h-[620px] grid-cols-1 overflow-hidden rounded-xl border bg-white lg:grid-cols-2" aria-label="FDR scrutiny evidence viewer">
     <section className="border-b p-4 lg:border-b-0 lg:border-r">
@@ -66,13 +71,13 @@ export default function SplitViewer({ fileUrl, fdr, report }) {
       <p className="mb-3 rounded-lg bg-amber-50 p-3 text-xs text-amber-950"><strong>{evidenceLabel}.</strong> OCR consistency and a demo-bank match do not independently certify that an FDR is genuine.</p>
       <p className="mb-3 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-800">
         <strong>Generic FDR format screen: {formatStatus}.</strong>{' '}
-        {ocr.format_reason || (ocr.confidence > 0
-          ? 'This OCR result does not include a format assessment.'
-          : extractionMessage)}
-        {' '}This checks document appearance only; it is not bank verification or proof of authenticity.
+        {formatNotice}
+        {' '}{formatChecked
+          ? 'This checks document appearance only; it is not bank verification or proof of authenticity.'
+          : 'Text extraction does not verify the document format or authenticity.'}
       </p>
       {ocr.confidence > 0 && <p className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-950">
-        <strong>OCR text extraction completed.</strong> The “Document extraction” column shows fields parsed from the scan (confidence {Math.round(ocr.confidence * 100)}%). A field marked “Not extracted” was not confidently read; it is left blank rather than guessed. The full OCR text is not displayed here.
+        <strong>OCR text extraction completed.</strong> The “Document extraction” column shows fields read from the scan (field coverage {Math.round(ocr.confidence * 100)}%). A field marked “Not extracted” was not confidently read; it is left blank rather than guessed. The full OCR text is not displayed here.
       </p>}
       <div className="overflow-x-auto"><table className="w-full min-w-[540px] text-left text-sm">
         <thead className="sticky top-0 bg-slate-50 text-xs text-slate-500"><tr>{['Field','Institution-declared','Document extraction','Demo gateway (fixtures only)'].map(x=><th key={x} className="px-3 py-3">{x}</th>)}</tr></thead>
