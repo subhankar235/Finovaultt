@@ -21,23 +21,34 @@ celery_app.conf.worker_prefetch_multiplier=1
 celery_app.conf.broker_connection_retry=True
 celery_app.conf.broker_connection_retry_on_startup=True
 celery_app.conf.broker_connection_max_retries=None
-celery_app.conf.task_default_queue='celery'
+celery_app.conf.task_default_queue='maintenance'
 task_exchange = Exchange('celery', type='direct')
 celery_app.conf.task_default_exchange = task_exchange.name
 celery_app.conf.task_default_exchange_type = task_exchange.type
-celery_app.conf.task_default_routing_key = 'celery'
+celery_app.conf.task_default_routing_key = 'maintenance'
 celery_app.conf.task_queues=(
-    Queue('celery', exchange=task_exchange, routing_key='celery'),
+    Queue('workflows', exchange=task_exchange, routing_key='workflows'),
     Queue('commands', exchange=task_exchange, routing_key='commands'),
     Queue('emails', exchange=task_exchange, routing_key='emails'),
+    Queue('maintenance', exchange=task_exchange, routing_key='maintenance'),
 )
 celery_app.conf.task_routes={
-    'app.workers.tasks_workflow.process_workflow': {'queue': 'celery', 'routing_key': 'celery'},
+    # Verification workflow execution gets its own queue so periodic/email
+    # backlogs can never starve interactive FDR verification.
+    'app.workers.tasks_workflow.process_workflow': {'queue': 'workflows', 'routing_key': 'workflows'},
+    'app.workers.tasks_verification.run_verification_pipeline': {'queue': 'workflows', 'routing_key': 'workflows'},
     'app.workers.tasks_commands.process_command': {'queue': 'commands', 'routing_key': 'commands'},
     'app.workers.tasks_schedules.process_scheduled_execution': {'queue': 'commands', 'routing_key': 'commands'},
-    'app.workers.tasks_schedules.dispatch_due_schedules': {'queue': 'celery', 'routing_key': 'celery'},
-    'app.workers.tasks_schedules.reconcile_scheduled_executions': {'queue': 'celery', 'routing_key': 'celery'},
+    'app.workers.tasks_schedules.dispatch_due_schedules': {'queue': 'maintenance', 'routing_key': 'maintenance'},
+    'app.workers.tasks_schedules.reconcile_scheduled_executions': {'queue': 'maintenance', 'routing_key': 'maintenance'},
     'app.workers.tasks_schedules.dispatch_scheduled_emails': {'queue': 'emails', 'routing_key': 'emails'},
+    'app.workers.tasks_workflow.dispatch_outbox': {'queue': 'maintenance', 'routing_key': 'maintenance'},
+    'app.workers.tasks_workflow.recover_expired_leases': {'queue': 'maintenance', 'routing_key': 'maintenance'},
+    'app.workers.tasks_commands.recover_expired_commands': {'queue': 'maintenance', 'routing_key': 'maintenance'},
+    'app.workers.tasks_maturity.scan_maturities': {'queue': 'maintenance', 'routing_key': 'maintenance'},
+    'app.workers.tasks_ml.capture_operations_snapshot': {'queue': 'maintenance', 'routing_key': 'maintenance'},
+    'app.workers.tasks_ml.reconcile_stale_training_jobs': {'queue': 'maintenance', 'routing_key': 'maintenance'},
+    'app.workers.tasks_audit.export_audit_snapshot': {'queue': 'maintenance', 'routing_key': 'maintenance'},
 }
 celery_app.conf.timezone=settings.rules_default_tz
 celery_app.conf.enable_utc=True

@@ -56,9 +56,23 @@ services:
     ports: ["8000:8000"]
     volumes: ["./backend:/app"]
     extra_hosts: ["host.docker.internal:host-gateway"]
+  workflow-worker:
+    build: ./backend
+    # Interactive verification runs on its own queue so periodic maintenance or
+    # email backlogs cannot delay FDR workflow nodes.
+    command: celery -A app.workers.celery_app worker -l info -Q workflows -n workflows-worker@%h --pool=prefork --concurrency=${WORKFLOW_WORKER_CONCURRENCY:-4}
+    env_file:
+      - path: ./backend/.env.example
+        required: true
+      - path: ./backend/.env
+        required: false
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    extra_hosts: ["host.docker.internal:host-gateway"]
   worker:
     build: ./backend
-    command: celery -A app.workers.celery_app worker -l info -Q celery -n celery-worker@%h --pool=prefork
+    command: celery -A app.workers.celery_app worker -l info -Q maintenance,emails -n maintenance-worker@%h --pool=prefork --concurrency=${MAINTENANCE_WORKER_CONCURRENCY:-2}
     env_file:
       - path: ./backend/.env.example
         required: true

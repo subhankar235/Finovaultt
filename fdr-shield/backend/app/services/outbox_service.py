@@ -6,6 +6,7 @@ DEAD/UNCERTAIN rather than being resent blindly (SMTP has no idempotency API).
 Workflow wake messages are safe to republish because the workflow claim is locked
 and every node attempt is recorded transactionally.
 """
+import asyncio
 from datetime import datetime, timedelta, timezone
 import logging
 from sqlalchemy import select, func, case
@@ -43,6 +44,24 @@ async def enqueue(session: AsyncSession, aggregate_id: str, event_type: str,
         if found: return False
         session.add(OutboxEvent(**values)); await session.flush(); return True
     return (await session.execute(stmt)).scalar_one_or_none() is not None
+
+
+async def kick_dispatcher() -> None:
+    """Best-effort immediate outbox dispatch after an API transaction commits."""
+    try:
+        from app.workers.tasks_workflow import dispatch_outbox_task
+        await asyncio.wait_for(
+            asyncio.to_thread(
+                dispatch_outbox_task.apply_async,
+                retry=False,
+                queue='maintenance',
+            ),
+            timeout=2.0,
+        )
+    except Exception:
+        # Beat and in-process workflow recovery continue if the broker is slow
+        # or no maintenance worker is currently connected.
+        logger.debug('Immediate outbox dispatch nudge unavailable.', exc_info=True)
 
 
 async def _send_notification(payload: dict) -> bool | dict:
@@ -114,7 +133,7 @@ async def dispatch_batch(session: AsyncSession, limit: int = 20) -> dict:
                     from app.workers.tasks_workflow import process_workflow
                     process_workflow.apply_async(args=[int(row.payload['workflow_instance_id'])],
                         task_id=f'outbox-{row.id}', headers={'outbox_id': row.id,
-                            'idempotency_key': row.idempotency_key}, queue='celery')
+                            'idempotency_key': row.idempotency_key}, queue='workflows')
                 else:
                     from app.workers.tasks_commands import process_command
                     process_command.apply_async(args=[int(row.payload['command_id'])],
@@ -125,7 +144,7 @@ async def dispatch_batch(session: AsyncSession, limit: int = 20) -> dict:
                     'outbox_id': row.id,
                     'aggregate_id': row.aggregate_id,
                     'event_type': row.event_type,
-                    'queue_name': 'commands' if row.event_type in {'COMMAND_EXECUTE', 'COMMAND_RESUME'} else 'celery',
+                    'queue_name': 'commands' if row.event_type in {'COMMAND_EXECUTE', 'COMMAND_RESUME'} else 'workflows',
                     'outbox_attempt': row.attempts + 1,
                 })
                 row.status = 'sent'; row.sent_at = now; row.last_error = None

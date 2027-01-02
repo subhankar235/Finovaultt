@@ -48,6 +48,8 @@ async def store_upload(session: AsyncSession, fdr_id: int, doc_type: str, file: 
                 CorrectionRequest.workflow_instance_id == workflow.id,
                 CorrectionRequest.status == 'open').order_by(CorrectionRequest.id.desc()).limit(1))
             if correction:
+                previous_lifecycle = workflow.lifecycle_state
+                previous_execution = workflow.execution_state
                 correction.status = 'submitted'
                 correction.responded_at = datetime.now(timezone.utc)
                 workflow.lifecycle_state = LifecycleState.EXTRACTION_PENDING.value
@@ -59,6 +61,11 @@ async def store_upload(session: AsyncSession, fdr_id: int, doc_type: str, file: 
                 if fdr:
                     fdr.lifecycle_state = LifecycleState.EXTRACTION_PENDING.value
                     fdr.execution_state = ExecutionState.RUNNING.value
+                await record(session, user_id, 'workflow', workflow.id, 'CORRECTION_RESUMED', '',
+                    {'lifecycle_state': [previous_lifecycle, workflow.lifecycle_state],
+                     'execution_state': [previous_execution, workflow.execution_state],
+                     'document_id': [None, doc.id]},
+                    institution_id=workflow.institution_id)
                 await publish(session, workflow.id, 'CORRECTION_RECEIVED',
                     {'document_id': doc.id, 'document_version': version_no, 'sha256': digest},
                     f'correction:{correction.id}:document:{digest}')
@@ -66,6 +73,18 @@ async def store_upload(session: AsyncSession, fdr_id: int, doc_type: str, file: 
                     {'workflow_instance_id': workflow.id, 'document_id': doc.id},
                     f'workflow:{workflow.id}:correction-document:{digest}')
                 correction_resumed = True
+        if not correction_resumed and workflow is not None and (
+            workflow.execution_state in {
+                ExecutionState.NOT_STARTED.value,
+                ExecutionState.RUNNING.value,
+                ExecutionState.RETRYING.value,
+            }
+        ):
+            # A new scan version should promptly wake an active workflow even if
+            # an earlier broker wake was lost. Claim leases keep this duplicate-safe.
+            await enqueue_outbox(session, str(workflow.id), 'WORKFLOW_WAKE',
+                {'workflow_instance_id': workflow.id, 'document_id': doc.id},
+                f'workflow:{workflow.id}:active-upload:{digest}:v{workflow.version}')
         if not correction_resumed and (
             workflow is None or workflow.execution_state not in {
                 ExecutionState.NOT_STARTED.value,

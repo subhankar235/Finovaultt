@@ -59,8 +59,18 @@ async def verify_with_bank(bank_name: str, fdr_number: str, holder: str) -> Bank
         type(last_error).__name__,
     )
     try:
-        from mock_bank_api.store import lookup
-        row = lookup(bank, fdr_number)
+        from mock_bank_api.store import load_seed, lookup
+        normalized_number = str(fdr_number or '').strip()
+        row = lookup(bank, normalized_number)
+        if row is None and normalized_number:
+            # Tolerate casing/whitespace differences in the declared reference
+            # without guessing a different number.
+            target = normalized_number.casefold()
+            row = next(
+                (item for (seed_bank, seed_number), item in load_seed().items()
+                 if seed_bank == bank.lower() and seed_number.strip().casefold() == target),
+                None,
+            )
         if row:
             return BankVerifyResponse(
                 found=True,

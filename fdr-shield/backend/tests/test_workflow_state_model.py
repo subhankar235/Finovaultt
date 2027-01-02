@@ -170,10 +170,9 @@ def test_background_workflow_executes_persisted_nodes_and_waits_for_official(mon
         monkeypatch.setattr(storage_client, 'get', lambda key: b'%PDF-test')
         monkeypatch.setattr(ocr_service, 'extract_fdr_fields', fake_ocr)
         monkeypatch.setattr(bank_verification_service, 'verify_with_bank', fake_bank)
-        # Each durable wake is bounded to three node claims, so three task
-        # invocations drive all eight verification operations plus routing.
-        for _ in range(3):
-            await tasks_workflow._process_workflow(workflow.id)
+        # One wake continues through all runnable nodes without waiting for a
+        # new broker round trip between nodes.
+        await tasks_workflow._process_workflow(workflow.id)
         async with factory() as session:
             wf=await session.get(WorkflowInstance,workflow.id)
             assert wf.execution_state == ExecutionState.WAITING_HUMAN.value

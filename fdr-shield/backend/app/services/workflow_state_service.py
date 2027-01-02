@@ -215,6 +215,71 @@ async def start_new_execution(session: AsyncSession, fdr: FDR, actor_id: int, re
     return instance
 
 
+async def resume_or_start_execution(
+    session: AsyncSession, fdr: FDR, actor_id: int, reason: str,
+    idempotency_key: str | None = None, *,
+    allow_live_lease_takeover: bool = False,
+) -> tuple[WorkflowInstance, bool]:
+    """Resume an idle/stale active workflow, or start a new execution version.
+
+    Returns ``(instance, resumed)``. A workflow with a live worker lease is
+    considered genuinely executing and is not taken over unless the caller
+    explicitly owns an inline/eager execution mode.
+    """
+    from app.core.exceptions import InvalidStateTransition
+    if idempotency_key:
+        prior_event = await session.scalar(select(WorkflowEvent).where(
+            WorkflowEvent.dedupe_key == f'fdr:{fdr.id}:resume-execution:{idempotency_key}'))
+        if prior_event:
+            prior_id = (prior_event.payload or {}).get('workflow_id')
+            prior = await session.get(WorkflowInstance, prior_id) if prior_id else None
+            if prior:
+                return prior, True
+    latest = await session.scalar(select(WorkflowInstance).where(
+        WorkflowInstance.fdr_id == fdr.id)
+        .order_by(WorkflowInstance.execution_version.desc()).limit(1).with_for_update())
+    if latest and latest.execution_state in {
+        ExecutionState.NOT_STARTED.value,
+        ExecutionState.RUNNING.value,
+        ExecutionState.RETRYING.value,
+    }:
+        now = datetime.now(timezone.utc)
+        lease = latest.worker_lease_until
+        if lease is not None and lease.tzinfo is None:
+            lease = lease.replace(tzinfo=timezone.utc)
+        if lease is not None and lease > now and not allow_live_lease_takeover:
+            raise InvalidStateTransition('A workflow execution is already running for this FDR.')
+        previous_execution = latest.execution_state
+        previous_lifecycle = latest.lifecycle_state
+        if latest.execution_state == ExecutionState.RUNNING.value:
+            latest.execution_state = ExecutionState.RETRYING.value
+        latest.worker_lease_until = None
+        latest.next_wake_at = None
+        latest.version += 1
+        event_key = f'fdr:{fdr.id}:resume-execution:{idempotency_key or latest.version}'
+        await publish(session, latest.id, 'MANUAL_REPROCESS_REQUESTED', {
+            'fdr_id': fdr.id, 'workflow_id': latest.id,
+            'actor_user_id': actor_id, 'reason': reason, 'resumed': True,
+        }, event_key)
+        await enqueue_outbox(
+            session, str(latest.id), 'WORKFLOW_WAKE',
+            {'workflow_instance_id': latest.id, 'resumed': True},
+            f'outbox:{event_key}',
+        )
+        await record(
+            session, actor_id, 'workflow', latest.id, 'WORKFLOW_RESUMED', '',
+            {'execution_state': [previous_execution, latest.execution_state],
+             'lifecycle_state': [previous_lifecycle, latest.lifecycle_state],
+             'reason': [None, reason]},
+            institution_id=fdr.institution_id,
+        )
+        fdr.execution_state = latest.execution_state
+        fdr.lifecycle_state = latest.lifecycle_state
+        return latest, True
+    instance = await start_new_execution(session, fdr, actor_id, reason, idempotency_key)
+    return instance, False
+
+
 async def replay_from_checkpoint(session: AsyncSession, workflow_id: int, checkpoint_id: int,
                                  actor_id: int, actor_role: str, reason: str,
                                  acknowledge_side_effects: bool = False,

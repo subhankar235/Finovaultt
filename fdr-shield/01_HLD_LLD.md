@@ -50,7 +50,7 @@ flowchart LR
 ```
 
 ### 1.4 Deployment (docker-compose, single host)
-`frontend:5173`, `backend:8000`, `mock-bank:9100`, `worker`, `beat`, `postgres`, `redis`, `minio:9000/9001`, `mailhog:8025`. Compose retains `chainguard/minio:latest`, sets the root credentials from the S3 env values, persists `/data` in `minio-data`, checks `/minio/health/live`, and retries bucket setup at startup. For no-Docker development, `STORAGE_BACKEND=local` uses a local folder with five-minute signed document URLs.
+`frontend:5173`, `backend:8000`, `mock-bank:9100`, dedicated `workflow-worker`, `command-worker`, `worker` (maintenance/email), one `beat`, `postgres`, `redis`, `minio:9000/9001`, and `mailhog:8025`. Interactive FDR verification uses the isolated `workflows` queue; commands, email, and maintenance use separate queues. The web process also runs the durable workflow recovery loop by default so missing workers/lost wakes cannot leave verification idle. Compose retains `chainguard/minio:latest`, sets the root credentials from the S3 env values, persists `/data` in `minio-data`, checks `/minio/health/live`, and retries bucket setup at startup. For no-Docker development, `STORAGE_BACKEND=local` uses a local folder with five-minute signed document URLs.
 Scale path: put NGINX in front, run N backend replicas and M workers (stateless; state lives in PG/Redis/S3).
 
 ### 1.5 Key flows
@@ -66,11 +66,12 @@ sequenceDiagram
   participant MB as Mock Bank
   U->>API: POST /fdrs (form + scan)
   API->>S3: store scan (MinIO credentials; transport protected in deployment)
-  API->>API: insert FDR (SUBMITTED, 🟡 self_declared) + audit
-  API->>Q: enqueue run_verification_pipeline(fdr_id)
+  API->>API: insert FDR, workflow instance and outbox wake + audit
+  API->>Q: publish WORKFLOW_WAKE to workflows queue
   API-->>U: 201 {fdr_id}
-  W->>S3: fetch scan
-  W->>W: OCR engine (Ollama vision by default) -> validate fields
+  W->>PG: claim durable workflow node with lease
+  W->>S3: fetch and integrity-check scan
+  W->>W: configured OCR -> validate fields and persist checkpoints
   W->>MB: POST /{bank}/v1/fdr/verify
   W->>W: fraud compare (declared vs OCR vs bank)
   W->>API/DB: save discrepancies, badge (🟢/🟡/🔴), status, audit
@@ -212,6 +213,8 @@ if any unresolved high discrepancy        -> 🔴 MISMATCH   (FDR status MISMATC
 elif bank.found and bank.status == ACTIVE -> 🟢 BANK_VERIFIED (FDR status VERIFIED-ready)
 else                                      -> 🟡 SELF_DECLARED
 ```
+
+**Discrepancy reconciliation and review**: `fraud_service.persist_discrepancies` replaces unresolved rows for each verification pass, keeps resolved rows as history, and collapses the same declared/extracted field mismatch reported by both comparison and validation into one rule-attributed observation; rule-specific findings such as registry duplicates remain separate. Validation compares the extracted holder from the existing extraction result (`holder`/`holder_name`). Resolving a discrepancy records the reviewer remark in the audit log, recomputes the trust badge through `trust_score_service.apply_badge`, and moves an FDR from `MISMATCH` to `UNDER_SCRUTINY` only when no unresolved high-severity finding remains; it never auto-approves. Demo-bank verification continues to use `mock_bank_api`; if the configured gateway is unreachable, the existing seeded fixture lookup is used with case/whitespace-normalized reference matching and the demo-only disclaimer.
 
 **OCR extraction and format screening**: `FdrExtractor.extract(pages)` returns the seven nullable document fields (`fdr_number`, `bank_name`, `branch`, `holder_name`, `amount`, `issue_date`, `maturity_date`) and may include optional `document_format` / `format_reason` advisory metadata. OCR.space uses the free HTTPS endpoint, backend-only `OCR_SPACE_API_KEY`, Engine 3 for table-oriented accuracy by default (Engine 2 is configurable for a larger free monthly allowance), and at most the first two candidate pages; oversized rendered images are recompressed to its 1 MB free-tier per-file limit. OCR.space performs text extraction only and reports the format screen as `not_checked`. Ollama Vision remains selectable and can screen up to two pages for bank-neutral FDR-like layout; it does not compare a candidate against a specific bank template. Visual format screening is not evidence of bank issuance, account existence, or genuine funds. Extracted values remain unverified and require user confirmation and normal backend validation. Exact known-negative image hashes are rejected before a model call. `OCR_REFERENCE_DIR` defaults to `reference_formats`, resolved from the backend root, and is used only for known-negative fixtures. Bare Settings default to `OCR_ENGINE=disabled`; development/Compose configuration selects `ocr_space`. Dates normalize to ISO-8601; confidence is the populated-field fraction. Offline OCR adapters extract fields but report format screening as not checked.
 

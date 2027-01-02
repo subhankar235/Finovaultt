@@ -49,10 +49,10 @@ async def extract_fdr_fields(file_bytes: bytes, content_type: str, *, raise_erro
 async def extract_source_spans(file_bytes: bytes, content_type: str, fields: dict) -> dict:
     """Optional locator references from adapters that can return grounded page quotes."""
     try:
-        pages=await _to_pages(file_bytes,content_type)
         engine=get_engine()
         method=getattr(engine,'extract_source_spans',None)
         if not method: return {}
+        pages=await _to_pages(file_bytes,content_type)
         return await method(pages,fields)
     except Exception:
         logger.exception('OCR evidence-locator extraction failed; retaining field values without spans')

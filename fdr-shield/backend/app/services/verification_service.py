@@ -1,4 +1,5 @@
 """Read and review operations for verification reports and discrepancies."""
+from datetime import datetime, timezone
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -22,18 +23,25 @@ async def get_report(session: AsyncSession, fdr_id: int, institution_id: int | N
         WorkflowInstance.fdr_id == fdr_id
     ).order_by(WorkflowInstance.execution_version.desc()).limit(1))
     processing = None
+    progress = None
     review_assessment = None
     if workflow:
-        latest_node = await session.scalar(select(WorkflowNodeExecution).where(
+        node_rows = list((await session.scalars(select(WorkflowNodeExecution).where(
             WorkflowNodeExecution.workflow_instance_id == workflow.id
-        ).order_by(WorkflowNodeExecution.id.desc()).limit(1))
+        ).order_by(WorkflowNodeExecution.id))).all())
+        latest_node = node_rows[-1] if node_rows else None
         extraction_node = await session.scalar(select(WorkflowNodeExecution).where(
             WorkflowNodeExecution.workflow_instance_id == workflow.id,
             WorkflowNodeExecution.node_key == 'extract_document',
         ).order_by(WorkflowNodeExecution.id.desc()).limit(1))
+        lease = workflow.worker_lease_until
+        if lease is not None and lease.tzinfo is None:
+            lease = lease.replace(tzinfo=timezone.utc)
+        worker_busy = bool(lease and lease > datetime.now(timezone.utc))
         processing = {
             'execution_state': workflow.execution_state,
             'current_node': workflow.current_node,
+            'worker_busy': worker_busy,
             'last_node': latest_node.node_key if latest_node else None,
             'last_node_status': latest_node.status if latest_node else None,
             'last_error_code': latest_node.error_code if latest_node and latest_node.status == 'failed' else None,
@@ -47,6 +55,8 @@ async def get_report(session: AsyncSession, fdr_id: int, institution_id: int | N
         }
         if get_settings().celery_task_always_eager:
             processing['local_inline_enabled'] = True
+        from app.services.workflow_progress_service import build_progress
+        progress = build_progress(workflow, node_rows, worker_busy=worker_busy)
         if include_review_assessment:
             validation_node = await session.scalar(select(WorkflowNodeExecution).where(
                 WorkflowNodeExecution.workflow_instance_id == workflow.id,
@@ -60,7 +70,7 @@ async def get_report(session: AsyncSession, fdr_id: int, institution_id: int | N
                     'summary': raw_assessment.get('summary')}
     return {'ocr': fdr.ocr_data, 'bank': fdr.bank_data, 'discrepancies': rows,
             'trust_badge': fdr.trust_badge, 'processing': processing,
-            'review_assessment': review_assessment}
+            'progress': progress, 'review_assessment': review_assessment}
 
 
 async def resolve_discrepancy(session: AsyncSession, discrepancy_id: int, remarks: str, user_id: int, actor: str) -> Discrepancy:
@@ -70,6 +80,24 @@ async def resolve_discrepancy(session: AsyncSession, discrepancy_id: int, remark
         discrepancy.resolved = True
         await record(session, user_id, 'discrepancy', discrepancy.id, 'resolved', actor,
                      {'resolved': [False, True], 'remarks': [None, remarks]})
+        await session.flush()
+        # Re-evaluate the evidence badge after a reviewer resolves a finding.
+        # This does not trigger workflow transitions; final approval/correction
+        # remains an explicit official decision.
+        from app.core.enums import FDRStatus, TrustBadge
+        from app.services import trust_score_service
+        fdr = await session.get(FDR, discrepancy.fdr_id)
+        if fdr:
+            was_mismatch = fdr.status == FDRStatus.MISMATCH.value
+            await trust_score_service.apply_badge(session, fdr.id, persist_workflow_event=False)
+            if was_mismatch and fdr.trust_badge != TrustBadge.MISMATCH.value:
+                # All blocking discrepancies are now resolved: the case still
+                # needs an official decision, so move out of mismatch rather
+                # than auto-verifying it.
+                fdr.status = FDRStatus.UNDER_SCRUTINY.value
+                await record(session, user_id, 'fdr', fdr.id, 'REVIEWED_STATUS_UPDATED', actor,
+                             {'status': [FDRStatus.MISMATCH.value, FDRStatus.UNDER_SCRUTINY.value],
+                              'trust_badge': [fdr.trust_badge, fdr.trust_badge]})
     return discrepancy
 
 

@@ -7,9 +7,8 @@ from app.core.deps import pagination, Pagination
 from app.core.config import get_settings
 from app.services import verification_service
 from app.services.fdr_service import get_fdr
-from app.services.workflow_state_service import start_new_execution
-from app.models.workflow import WorkflowInstance
-from sqlalchemy import select
+from app.services.outbox_service import kick_dispatcher
+from app.services.workflow_state_service import resume_or_start_execution
 
 router = APIRouter()
 
@@ -18,26 +17,26 @@ router = APIRouter()
 async def run_verification(fdr_id: int, reason: str = Query('AICTE Official requested a verification reprocess.', min_length=4, max_length=1000),
                            idempotency_key: str = Header(...,alias='Idempotency-Key',min_length=8,max_length=255),
                            session=Depends(get_session), user=Depends(require_roles('aicte_official'))):
-    # Reprocessing starts a new durable execution version and preserves prior node history.
+    # Stale/idle active workflows resume in place; otherwise a new durable
+    # execution version starts and prior node history stays immutable.
     fdr = await get_fdr(session, fdr_id)
-    if get_settings().celery_task_always_eager:
-        latest = await session.scalar(select(WorkflowInstance).where(
-            WorkflowInstance.fdr_id == fdr_id
-        ).order_by(WorkflowInstance.execution_version.desc()).limit(1))
-        if latest and latest.execution_state in {'running', 'retrying'}:
-            from app.services.local_execution_service import run_inline_workflow_if_enabled
-            await run_inline_workflow_if_enabled(session, fdr_id, resume_active=True)
-            await session.refresh(latest)
-            return {'queued':False,'workflow_id':latest.id,
-                    'execution_version':latest.execution_version,
-                    'execution_state':latest.execution_state,'resumed':True}
-    instance = await start_new_execution(session, fdr, user.id, reason, idempotency_key)
+    eager = get_settings().celery_task_always_eager
+    instance, resumed = await resume_or_start_execution(
+        session, fdr, user.id, reason, idempotency_key,
+        allow_live_lease_takeover=eager,
+    )
     from app.services.local_execution_service import run_inline_workflow_if_enabled
-    ran_inline = await run_inline_workflow_if_enabled(session, fdr_id)
+    ran_inline = await run_inline_workflow_if_enabled(
+        session, fdr_id, resume_active=resumed and eager,
+    )
     if ran_inline:
         await session.refresh(instance)
-    return {'queued':not ran_inline,'workflow_id':instance.id,'execution_version':instance.execution_version,
-            'execution_state':instance.execution_state}
+    else:
+        await session.commit()
+        await kick_dispatcher()
+    return {'queued': not ran_inline, 'workflow_id': instance.id,
+            'execution_version': instance.execution_version,
+            'execution_state': instance.execution_state, 'resumed': resumed}
 
 
 @router.get("/{fdr_id}/report")

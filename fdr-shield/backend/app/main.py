@@ -29,6 +29,15 @@ async def on_startup():
     except Exception:
         logger.exception('Document storage initialization failed.')
         raise
+    from app.services.workflow_recovery_service import start_workflow_recovery_task
+    start_workflow_recovery_task()
+
+
+async def on_shutdown():
+    from app.services.workflow_recovery_service import stop_workflow_recovery_task
+    await stop_workflow_recovery_task()
+
+
 async def health(): return {'status':'ok'}
 
 
@@ -71,7 +80,8 @@ def create_app()->FastAPI:
     app.add_api_route('/health/ready',database_health,methods=['GET'])
     app.add_api_route('/health/database',database_health,methods=['GET'])
     app.add_api_route('/health/redis',redis_health,methods=['GET'])
-    app.add_event_handler('startup',on_startup); app.add_event_handler('shutdown',close_database)
+    app.add_event_handler('startup',on_startup); app.add_event_handler('shutdown',on_shutdown)
+    app.add_event_handler('shutdown',close_database)
     app.add_event_handler('shutdown',close_redis)
     return app
 app=create_app()

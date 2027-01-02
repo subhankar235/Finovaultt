@@ -107,6 +107,10 @@ async def submit_fdr(request:Request,fdr_number:str=Form(...),bank_name:str=Form
     from app.services.local_execution_service import run_inline_workflow_if_enabled
     if await run_inline_workflow_if_enabled(session, fdr.id):
         await session.refresh(fdr)
+    else:
+        await session.commit()
+        from app.services.outbox_service import kick_dispatcher
+        await kick_dispatcher()
     return {'id':fdr.id,'fdr_id':fdr.id,'status':fdr.status,'trust_badge':fdr.trust_badge,
             'lifecycle_state':fdr.lifecycle_state,'execution_state':fdr.execution_state}
 
